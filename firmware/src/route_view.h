@@ -1,6 +1,7 @@
 #pragma once
 #include "route_assets.h"
 #include "route_flights.h"
+#include "route_identity.h"
 #include "ui_render.h"
 
 namespace route_view {
@@ -99,37 +100,45 @@ inline String seconds(uint32_t ms) {
 }
 
 inline void target(Arduino_Canvas &c, JsonObjectConst dest, int y, int count,
-                   bool identity, bool sending, const Theme &t) {
+                   const String &account, bool sending, const Theme &t) {
   const bool compact=count>=3;
-  const int h=count==4 ? 64 : compact ? 84 : 106;
+  const bool separate=account.length() && count<4;
+  const int h=count==4 ? 64 : compact ? 84 : separate ? 120 : 106;
   bool done=dest["done"]|false, failed=dest["failed"]|false;
   uint16_t tone=failed?t.red:done?t.sub:dest["response"]==true?t.green:t.accent;
   c.fillRoundRect(304,y-h/2,158,h,12,t.card);
   c.drawRoundRect(304,y-h/2,158,h,12,failed?t.red:done?t.line:t.ink);
   c.fillCircle(300,y,4,done&&!failed?t.sub:tone);
   String provider=dest["provider"]|"";
-  String label=identity ? dest["account"]|"" : "";
-  if(!label.length()) label=brandName(provider,false);
+  String label=brandName(provider,false);
   label=fit(label,110);
-  int titleY=y-(count==4?20:compact?26:28);
+  int titleY=y-(separate ? (compact?30:42) : count==4?20:compact?26:28);
   int left=383-(textWidth(label,routeFont)+25)/2;
   brandIcon(c,left+10,titleY,provider,compact?17:21,t.ink);
   uiText(c,left+25,titleY+6,label,routeFont,t.ink);
   String model=dest["model"]|"";
   if(model.indexOf('/')>=0) model=model.substring(model.lastIndexOf('/')+1);
   if(!model.length()) model="--";
-  const int cy=y+(compact?0:4), chipH=count==4?19:24;
+  const int cy=y+(separate ? (compact?-10:-12) : compact?0:4), chipH=count==4 || compact?19:24;
   c.fillRoundRect(312,cy-chipH/2,142,chipH,5,t.chip);
   centered(c,383,cy+6,fit(model,136),routeFont,done?t.sub:t.ink);
   const char *state=failed?"失败":done?"已结束":dest["response"]==true?"回答中":sending?"转发中":"等待响应";
-  const int sy=y+(count==4?20:compact?26:34);
+  if (separate)
+    centered(c,383,y+(compact?16:21),fit(account,140),routeFont,t.accent);
+  const int sy=y+(separate ? (compact?30:43) : count==4?20:compact?26:34);
+  if (account.length() && count==4) {
+    uiText(c,312,sy+6,state,routeFont,tone);
+    uiText(c,366,sy+6,fit(account,87),routeFont,t.accent);
+    return;
+  }
   c.fillCircle(381-textWidth(state,routeFont)/2,sy,3,tone);
   centered(c,390,sy+6,state,routeFont,tone);
 }
 
 template <typename Flights>
 void draw(Arduino_Canvas &c, JsonObjectConst route, const Flights &flights,
-          bool connected, bool light, bool identity, uint32_t now) {
+          bool connected, bool light, bool identity, uint32_t now,
+          const route_identity::History &history) {
   using namespace route_flights;
   const auto &t=theme(light);
   auto targets=route["targets"].as<JsonArrayConst>();
@@ -160,6 +169,29 @@ void draw(Arduino_Canvas &c, JsonObjectConst route, const Flights &flights,
   c.drawRoundRect(158,165,92,92,14,t.ink);
   badge(c,204,197,icon_magpie40,36,t.ink);
   centered(c,204,237,"magpie",uiFont18,t.ink);
+  // The latest confirmed completion may share a destination with an active
+  // request. Keep its model and account in a distinct, explicitly labelled area.
+  if (identity && count && route["sse"]==true) {
+    if (history.entries.empty()) {
+      uiText(c,22,316,"账号",routeFont,t.sub);
+      uiText(c,64,316,route["state"]=="pending"?"等待请求结束":"--",routeFont,t.ink);
+    } else {
+      const auto &last=history.entries.back();
+      uiText(c,22,288,"最近完成",routeFont,t.sub);
+      uiText(c,97,288,fit(last.key.model,148),routeFont,t.sub);
+      uiText(c,22,316,"账号",routeFont,t.sub);
+      const char *p=last.account.c_str();
+      int width=0;
+      while (*p) {
+        const char *start=p;
+        auto g=glyph(routeFont,nextCode(p));
+        width+=g?g->advance:routeFont.size;
+        if (width>182) {p=start;break;}
+      }
+      uiText(c,64,316,last.account.length()?last.account.substring(0,p-last.account.c_str()):String("--"),routeFont,t.ink);
+      if (*p) uiText(c,64,338,fit(p,182),routeFont,t.ink);
+    }
+  }
   for(int i=0;i<count;++i) {
     auto dest=targets[i].as<JsonObjectConst>();
     bool sending=false;
@@ -167,7 +199,12 @@ void draw(Arduino_Canvas &c, JsonObjectConst route, const Flights &flights,
       if(f.kind=="attempt" && f.target==(dest["key"]|"") && !finished(now,f.start)) {
         sending=true; break;
       }
-    target(c,dest,rowY(i,count),count,identity,sending,t);
+    String account;
+    if (identity) {
+      account=dest["account"]|"";
+      if (auto *entry=history.forTarget(dest)) account=entry->account;
+    }
+    target(c,dest,rowY(i,count),count,account,sending,t);
   }
   for(const auto &f:flights) {
     auto age=elapsed(now,f.start);

@@ -23,7 +23,7 @@ def raster(svg, size):
 
 
 font = ImageFont.truetype('/System/Library/Fonts/STHeiti Medium.ttc', 16)
-chars = ''.join(chr(i) for i in range(32, 127)) + '首字耗时请求尝试次数秒已结束失败等待响应回答中转发连接断开账号'
+chars = ''.join(chr(i) for i in range(32, 127)) + '首字耗时请求尝试次数秒已结束失败等待响应回答中转发连接断开账号最近完成'
 pixels, glyphs = [], []
 for ch in sorted(set(chars)):
     x, y, right, bottom = font.getbbox(ch, anchor='ls')
@@ -39,11 +39,7 @@ lines.extend('  {' + ','.join(map(str, g)) + '},' for g in glyphs)
 lines.append('};')
 lines.append(f'static const UiFont routeFont = {{routePixels,routeGlyphs,{len(glyphs)},16}};')
 
-codex = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 38 38">
-<defs><linearGradient id="blue" x1=".15" y1="0" x2=".85" y2="1"><stop stop-color="#9ddaff"/><stop offset=".44" stop-color="#668fff"/><stop offset="1" stop-color="#5a50ea"/></linearGradient></defs>
-<path fill="url(#blue)" d="M7 28C-1 24 0 13 7 10C10 2 19 1 25 6C32 5 37 12 35 18C40 26 32 33 26 32C20 38 12 35 10 30Z"/>
-<path fill="#4646c0" opacity=".37" d="M5 25q10 8 18-4t13-3q3 16-11 14q-11 8-20-7"/>
-<path fill="none" stroke="white" stroke-width="2.9" stroke-linejoin="round" stroke-linecap="round" d="M10 14l5 5-5 5M19 24h7"/></svg>"""
+codex = (root/'src/assets/codex.svg').read_text()
 array('codexPixels', raster(codex, 38).tobytes())
 lines.append('static const UiIcon routeCodex = {codexPixels,38};')
 

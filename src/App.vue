@@ -541,7 +541,7 @@ function reconnect() {
           <template v-else>
             <div class="notice">模拟预览 · 手动调整余量</div>
             <label class="field-label">供应商</label>
-            <div class="segmented"><button :class="{ active: liquidProvider === 'codex' }" @click="liquidProvider = 'codex'">Codex / 黑白</button><button :class="{ active: liquidProvider === 'claude' }" @click="liquidProvider = 'claude'">Claude / 橙色</button></div>
+            <div class="segmented"><button :class="{ active: liquidProvider === 'codex' }" @click="liquidProvider = 'codex'">Codex / 蓝紫色</button><button :class="{ active: liquidProvider === 'claude' }" @click="liquidProvider = 'claude'">Claude / 橙色</button></div>
             <label class="field-label" for="remaining">剩余额度 <span>{{ remaining }}%</span></label>
             <input id="remaining" type="range" min="0" max="100" v-model.number="remaining" />
           </template>

@@ -1,6 +1,7 @@
 #pragma once
 #include "standalone_config.h"
 #include "route_flights.h"
+#include "route_identity.h"
 #include <ArduinoJson.h>
 #include <map>
 #include <cmath>
@@ -50,9 +51,11 @@ struct DataAdapter {
   bool baseline[3] = {false, false, false};
   String quotaSignature, usageSignature, resetSignature, selection;
   String notice;
+  route_identity::History identities;
   uint32_t routeActivityAt = 0;
   uint32_t pid = 0, seq = 0;
   void reset() {
+    identities.clear();
     for (auto &b : baseline)
       b = false;
     routes.clear();
@@ -347,13 +350,15 @@ struct DataAdapter {
       }
     }
   }
-  bool routeFeed(JsonObjectConst packet, JsonObject out) {
+  bool routeFeed(JsonObjectConst packet, JsonObject out, bool showIdentity=false) {
     const bool snapshot=packet["snapshot"] | false;
     uint32_t nextPid=packet["generation"] | 0u;
+    if (!showIdentity || snapshot || nextPid!=pid || !baseline[2]) identities.clear();
     if(snapshot || nextPid!=pid || !baseline[2]) {
       routes.clear();routes.to<JsonObject>();pid=nextPid;seq=0;
     }
     auto result=out.createNestedObject("route");
+    result["sse"]=true;
     auto events=result.createNestedArray("events");
     bool changed=false;
     auto apply=[&](JsonObjectConst r, const String &eventId, bool silent) {
@@ -412,6 +417,10 @@ struct DataAdapter {
           push("attempt","attempt",String(target["key"]|""));
         }
         target["provider"]=provider;target["model"]=model;
+        if (done && showIdentity && !silent && !wasDone) {
+          identities.completed(r,millis());
+          target["completedId"]=id;
+        }
         bool response=phase=="responding" || phase=="attempt_done" || done || (r["ttft_ms"]|0)>0;
         bool finished=phase=="attempt_done" || done;
         if(response && target["response"]!=true)
@@ -440,6 +449,7 @@ struct DataAdapter {
     // SSE completed entries are not needed to deduplicate future snapshots.
     // Keep legacy entries for repeated trace polls.
     if (sse) routes.to<JsonObject>();
+    identities.clear();
     r.clear();
     r["state"]="empty";
     return true;

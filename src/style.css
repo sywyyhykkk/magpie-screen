@@ -1591,6 +1591,9 @@ footer { line-height: 1.7; letter-spacing: .3px; }
 .viscosity-labels { display: flex; justify-content: space-between; font-size: 9px; color: var(--muted); margin-top: 10px; }
 .liquid-screen { position: absolute; inset: 0; overflow: hidden; background: #414141; color: #fff; }
 .liquid-screen.claude-liquid { background: #242126; }
+.liquid-screen.codex-liquid { background: #10152e; }
+.codex-liquid .liquid-identity img { filter: none; }
+.codex-liquid .liquid-number > span, .codex-liquid .liquid-caption { color: #e4ecff; }
 .liquid-screen canvas { width: 480px; height: 480px; position: absolute; inset: 0; }
 .bottle-glass { position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 36px #0006, inset 0 0 0 1px #ffffff24; background: linear-gradient(110deg, #ffffff0c, transparent 35%, transparent 85%, #ffffff0c); }
 .liquid-copy { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 26px; text-shadow: 0 1px 10px #0006; }

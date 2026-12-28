@@ -25,7 +25,7 @@
 constexpr int W = 480, H = 24;
 // Leave 5px of headroom at full quota; keep the physics and volume solver intact.
 constexpr float kLiquidMaxFill = (480.f - 5) / 480;
-constexpr char VERSION[] = "0.3.31";
+constexpr char VERSION[] = "0.3.32";
 Arduino_ESP32QSPI bus(12, 38, 4, 5, 6, 7, false);
 Arduino_CO5300 display(&bus, 39, 0, false, 480, 480, 0, 0, 0, 0);
 class StripCanvas : public Arduino_Canvas {
@@ -177,6 +177,9 @@ uint32_t configRevision = 1, due[3] = {}, channelTime[3] = {}, previewUntil = 0;
 uint32_t noticeUntil = 0;
 bool channelOK[3] = {};
 String channelError[3], quotaNotice, routeMode;
+bool identityBusy=false;
+int identityHttp=0;
+uint32_t identityMatches=0;
 uint32_t pollInterval = 10000, totalFrames = 0;
 int pollCursor = 0;
 void userActivity(bool chargingInteraction = false);
@@ -195,6 +198,25 @@ void updatePalette() {
 }
 // Colour at depth d px below the surface (negative: above it).
 static void shade(float d, float rgb[3]) {
+  if (liquidTheme == appearance::Brand::Codex) {
+    // Keep the bright blue rim narrow so white text stays legible across it.
+    if (d < 0) {
+      float glow = liquid::clamp(1 + d / 4, 0, 1);
+      rgb[0] = 16 + glow * 39;
+      rgb[1] = 21 + glow * 69;
+      rgb[2] = 46 + glow * 126;
+    } else if (d < 2) {
+      rgb[0] = 128; rgb[1] = 199; rgb[2] = 255;
+    } else {
+      // Sapphire at the surface, violet at 100 px, deep indigo at 430 px.
+      float top = liquid::clamp(d / 100, 0, 1);
+      float depth = liquid::clamp((d - 100) / 330, 0, 1);
+      rgb[0] = 59 - 2 * top - 34 * depth + (d < 12 ? 14 : 0);
+      rgb[1] = 89 - 37 * top - 30 * depth + (d < 12 ? 20 : 0);
+      rgb[2] = 197 - 25 * top - 98 * depth + (d < 12 ? 9 : 0);
+    }
+    return;
+  }
   bool orange = liquidTheme == appearance::Brand::Claude;
   bool blue = liquidTheme == appearance::Brand::Gemini;
   float r = orange?36:blue?25:65, g = orange?33:blue?33:65, b = orange?38:blue?49:65;
@@ -466,6 +488,11 @@ void status(JsonObject s) {
   s["routeAttempt"] = data["route"]["attempt"];
   s["routeTtftMs"] = data["route"]["ttft_ms"];
   s["routeMs"] = data["route"]["ms"];
+  // Never put the actual account in serial diagnostics or /api/status.
+  s["identityHttp"] = identityHttp;
+  s["identityMatches"] = identityMatches;
+  s["identityReady"] = config.showIdentity && !adapter.identities.entries.empty() &&
+                       adapter.identities.entries.back().account.length()>0;
   s["routeTargets"] = data["route"]["targets"].size();
   s["paired"] = key.length() > 0;
   s["imu"] = imuOK;
@@ -848,23 +875,27 @@ void drawUI(Arduino_Canvas &c,int) {
     String p=data["quota"]["provider"]|"MAGPIE", name=p; name.toUpperCase();
     int w=textWidth(name,uiFont22), left=240-(w+44)/2;
     String iconProvider = config.quotaIcon == "auto" ? p : config.quotaIcon;
-    icon(c,left,148,providerIcon(iconProvider),
-         appearance::brand(iconProvider.c_str()) != appearance::Brand::Gemini);
+    auto brand=appearance::brand(iconProvider.c_str());
+    if (brand==appearance::Brand::Codex)
+      icon(c,left-3,145,routeCodex);
+    else
+      icon(c,left,148,providerIcon(iconProvider),brand!=appearance::Brand::Gemini);
+    const uint16_t secondary=liquidTheme==appearance::Brand::Codex ? 0xe77f : muted;
     uiText(c,left+44,173,name,uiFont22);
     bool known=!data["quota"]["remaining"].isNull();
     float n=data["quota"]["remaining"]|0.f;
     String amount=known?String(n,n==floorf(n)?0:1):"--";
     int nw=textWidth(amount,uiFont88), total=nw+(known?36:0);
     uiText(c,240-total/2,278,amount,uiFont88);
-    if(known) uiText(c,240-total/2+nw+8,278,"%",uiFont28,muted);
+    if(known) uiText(c,240-total/2+nw+8,278,"%",uiFont28,secondary);
     String caption=known?"剩余额度":"数据不可用", window=data["quota"]["window"]|"";
-    quotaCaption(c,240,305,caption,known?window:String(""),muted);
+    quotaCaption(c,240,305,caption,known?window:String(""),secondary);
     if(noticeUntil&&(int32_t)(noticeUntil-millis())>0) centered(c,240,362,quotaNotice,uiFont18,green);
     return;
   }
   if (screen==2) {
     route_view::draw(c,data["route"].as<JsonObjectConst>(),flights,channelOK[2],
-                     config.routeLight,config.showIdentity,millis());
+                     config.routeLight,config.showIdentity,millis(),adapter.identities);
     return;
   }
   uiText(c,24,42,"今日概览",uiFont22,green);
@@ -1025,6 +1056,11 @@ void setup() {
   lastActivity = millis();
   pollJobs = xQueueCreate(1, sizeof(PollJob *));
   pollResults = xQueueCreate(1, sizeof(PollResult *));
+  identityJobs=xQueueCreate(1,sizeof(IdentityJob *));
+  identityResults=xQueueCreate(1,sizeof(IdentityJob *));
+  if (!identityJobs || !identityResults ||
+      xTaskCreatePinnedToCore(identityTask,"route-account",10240,nullptr,1,nullptr,0)!=pdPASS)
+    identityJobs=nullptr;
   xTaskCreatePinnedToCore(networkTask, "magpie-http", 12288, nullptr, 1,
                           nullptr, 0);
   if (!ssid.length())
@@ -1271,6 +1307,46 @@ void startSetup() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(setupSSID.c_str(), adminCode.c_str());
 }
+void identityIO(bool online) {
+  if (!identityJobs) return;
+  static uint32_t lastRead=0, revision=0;
+  if (revision!=configRevision) {
+    revision=configRevision;
+    identityHttp=0;
+    identityMatches=0;
+    lastRead=0;
+  }
+  IdentityJob *job=nullptr;
+  if (xQueueReceive(identityResults,&job,0)==pdTRUE) {
+    identityBusy=false;
+    if (config.showIdentity && job->connection.revision==configRevision &&
+        job->generation==adapter.pid && routeMode=="sse" && channelOK[2]) {
+      identityHttp=job->code;
+      if (adapter.identities.resolve(job->key,job->account)) {
+        if (job->account.length()) ++identityMatches;
+        if (screen==2 && !screenOff) dirty=true;
+      }
+    }
+    delete job;
+  }
+  if (!online || identityBusy || !config.showIdentity || routeMode!="sse" ||
+      !channelOK[2] || screen!=2 || screenOff || setupMode || chargingMode.active ||
+      otaActive || wifiPending || wifiScanning || wifiScanPending) return;
+  const uint32_t now=millis();
+  const uint32_t gap=(identityHttp==401 || identityHttp==403 || identityHttp==429) ? 60000 : 1000;
+  if (lastRead && now-lastRead<gap) return;
+  auto *entry=adapter.identities.next(now);
+  if (!entry) return;
+  job=new IdentityJob;
+  job->connection={config.url,config.apiKey,2,configRevision,0,false,true};
+  job->generation=adapter.pid;
+  job->key=entry->key;
+  if (xQueueSend(identityJobs,&job,0)!=pdTRUE) { delete job; return; }
+  identityBusy=true;
+  lastRead=entry->checked=now;
+  ++entry->reads;
+}
+
 void updateUsbPower(bool usb) {
   if (usb == usbPower)
     return;
@@ -1383,7 +1459,7 @@ void networkIO() {
           changed = adapter.usage(r->body.as<JsonObjectConst>(), root);
         else {
           if(r->mode=="sse" && r->body["snapshot"]==true)flights.clear();
-          changed = r->mode=="sse" ? adapter.routeFeed(r->body.as<JsonObjectConst>(), root) : adapter.trace(r->body.as<JsonObjectConst>(), config, root);
+          changed = r->mode=="sse" ? adapter.routeFeed(r->body.as<JsonObjectConst>(), root, config.showIdentity) : adapter.trace(r->body.as<JsonObjectConst>(), config, root);
         }
         if (changed && power::dataWakes(config.power, usbPower))
           userActivity();
@@ -1441,6 +1517,7 @@ void networkIO() {
         channelError[i] = "Wi-Fi disconnected";
       }
   }
+  identityIO(online);
   if (networkBusy || otaActive || wifiPending || wifiScanPending || wifiScanning || !online ||
       config.url.isEmpty() || config.apiKey.isEmpty())
     return;

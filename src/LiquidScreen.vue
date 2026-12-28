@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { liquidShape, Slosh } from './liquid';
-import codex from './assets/chatgpt.svg';
+import codex from './assets/codex.svg';
 import claude from './assets/claude.svg';
 import magpie from './assets/magpie.svg';
 import { providerName } from './usage';
 const props = defineProps<{ angle: number; upright: number; remaining: number | null; caption: string; viscosity: number; provider: string }>();
 const canvas = ref<HTMLCanvasElement>();
 const isClaude = computed(() => ['claude', 'anthropic'].includes(props.provider));
-const isCodex = computed(() => ['codex', 'chatgpt', 'openai'].includes(props.provider));
+const isCodex = computed(() => /(?:^|\/)(?:codex|chatgpt|openai)$/i.test(props.provider));
 const name = computed(() => isClaude.value ? 'CLAUDE' : isCodex.value ? 'CODEX' : props.provider ? providerName(props.provider).toUpperCase() : 'MAGPIE');
 let frame = 0, previous = 0, fluid: Slosh;
 let fill = 0;
@@ -32,6 +32,8 @@ function draw(now: number) {
   const gradient = ctx.createLinearGradient(down.x * level, down.y * level, down.x * (level + 430), down.y * (level + 430));
   if (isClaude.value) {
     gradient.addColorStop(0, '#f9ac70e8'); gradient.addColorStop(.3, '#dd793ee8'); gradient.addColorStop(1, '#803c25f5');
+  } else if (isCodex.value) {
+    gradient.addColorStop(0, '#3b59c5'); gradient.addColorStop(100 / 430, '#3934ac'); gradient.addColorStop(1, '#17164a');
   } else {
     gradient.addColorStop(0, '#696969f2'); gradient.addColorStop(.08, '#303030f5'); gradient.addColorStop(.35, '#191919f5'); gradient.addColorStop(.75, '#0c0c0cfa'); gradient.addColorStop(1, '#080808ff');
   }
@@ -43,7 +45,7 @@ function draw(now: number) {
     ctx.clip();
     // Subsurface light follows the liquid, rather than rotating with the chassis.
     const glow = ctx.createRadialGradient(-100, -100, 10, -70, -40, 330);
-    glow.addColorStop(0, isClaude.value ? '#ffd7a735' : '#ffffff20');
+    glow.addColorStop(0, isClaude.value ? '#ffd7a735' : isCodex.value ? '#9ddaff0e' : '#ffffff20');
     glow.addColorStop(1, '#ffffff00');
     ctx.fillStyle = glow; ctx.fillRect(-240, -240, 480, 480);
     if (displayFill > .001 && displayFill < .999) {
@@ -51,20 +53,20 @@ function draw(now: number) {
       surface.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
       for (const p of [...surface].reverse()) ctx.lineTo(p.x + down.x * 12, p.y + down.y * 12);
       ctx.closePath();
-      ctx.fillStyle = isClaude.value ? '#fff0d125' : '#ffffff24'; ctx.fill();
+      ctx.fillStyle = isClaude.value ? '#fff0d125' : isCodex.value ? '#9ddaff28' : '#ffffff24'; ctx.fill();
       ctx.beginPath();
       surface.forEach((p, i) => {
         const x = p.x + down.x * 13, y = p.y + down.y * 13;
         if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
       });
-      ctx.strokeStyle = isClaude.value ? '#ffe4c32b' : '#ffffff30'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.strokeStyle = isClaude.value ? '#ffe4c32b' : isCodex.value ? '#ccefff24' : '#ffffff30'; ctx.lineWidth = 1; ctx.stroke();
     }
     ctx.restore();
   }
   if (displayFill > .001 && displayFill < .999) {
     ctx.beginPath();
     surface.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
-    ctx.strokeStyle = isClaude.value ? '#fff0cddd' : '#f5f5f5ee';
+    ctx.strokeStyle = isClaude.value ? '#fff0cddd' : isCodex.value ? '#80c7ff' : '#f5f5f5ee';
     ctx.lineWidth = 1.6; ctx.shadowColor = ctx.strokeStyle; ctx.shadowBlur = 9; ctx.stroke();
     ctx.shadowBlur = 0;
   }
@@ -82,7 +84,7 @@ onMounted(() => {
 onUnmounted(() => cancelAnimationFrame(frame));
 </script>
 <template>
-  <section class="liquid-screen" :class="{ 'claude-liquid': isClaude }" :aria-label="`供应商余量：${caption}`">
+  <section class="liquid-screen" :class="{ 'claude-liquid': isClaude, 'codex-liquid': isCodex }" :aria-label="`供应商余量：${caption}`">
     <canvas ref="canvas" width="480" height="480" aria-hidden="true" />
     <div class="bottle-glass" aria-hidden="true" />
     <div class="orientation-layer liquid-copy" :style="{ transform: `rotate(${upright}deg)` }">

@@ -1,4 +1,4 @@
-# Magpie Screen 独立固件 0.3.31
+# Magpie Screen 独立固件 0.3.32
 
 适用硬件：Waveshare ESP32-S3-Touch-AMOLED-2.16，CO5300 480×480 AMOLED、QMI8658、CST92xx、AXP2101、16 MB Flash、8 MB OPI PSRAM。固件直接通过 Wi-Fi 读取 Magpie；日常无需运行网页预览或 USB 桥接。
 
@@ -27,11 +27,15 @@ OTA 期间开发板会保持亮屏，显示固件接收进度、校验和重启�
 
 API Key 和 Wi-Fi 密码保存在设备 NVS，不通过配置接口回显；API Key 留空保留原密钥。设备页面还可设置液体黏性、水平校准偏移量、后台路由过滤、真实账号显示、USB/电池亮度与熄屏时间。页面选择由实体按键控制，保存配置不会切换当前页面。
 
-「02 / 页面与液体」可分别选择液体主题色和第一页图标，默认自动跟随供应商，支持识别 `remote-magpie/claude` 等远程供应商名称。也可独立指定 Codex 黑白、Claude 橙色、Gemini 蓝色主题及对应图标；仅影响外观，账号与额度窗口仍按原选择读取。保存后立即生效，重启后保留。
+「02 / 页面与液体」可分别选择液体主题色和第一页图标，默认自动跟随供应商，支持识别 `remote-magpie/claude` 等远程供应商名称。也可独立指定 Codex 蓝紫色、Claude 橙色、Gemini 蓝色主题及对应图标；仅影响外观，账号与额度窗口仍按原选择读取。保存后立即生效，重启后保留。
 
-Magpie v0.1.2783 及以后支持脱敏实时路由事件流：`GET /v1/magpie/route-events/snapshot` 获取当前活动和游标，`GET /v1/magpie/route-events?after=<cursor>` 接收逐条 SSE 事件；断流、游标过期或 reset 后重新获取快照。可使用普通只读网关密钥，实时路由不再依赖会话发现。新接口不提供真实账号或后台调用标记，因此这些设置仅对旧接口生效；接口不存在（HTTP 404）才回退旧版。
+Magpie v0.1.2783 及以后支持脱敏实时路由事件流：`GET /v1/magpie/route-events/snapshot` 获取当前活动和游标，`GET /v1/magpie/route-events?after=<cursor>` 接收逐条 SSE 事件；断流、游标过期或 reset 后重新获取快照。可使用普通只读网关密钥，实时路由不再依赖会话发现。只有接口不存在（HTTP 404）时才回退旧版。
 
-在旧版 trace / 会话模式下，“显示真实账号”默认关闭。开启后第二页使用接口提供的账号名称；没有可靠账号数据时显示供应商。会话兼容模式通过同一会话和请求 ID 匹配账号，核对供应商或最终模型，仅为已完成请求的最后一次尝试标注账号；兼容路由模型前缀与用量供应商不同的情况（如 `openai` 与 `codex`）。账号名称只缓存在内存中，切换设置会清空路由缓存并重新采集。
+“显示真实账号”默认关闭。开启后，第二屏在请求成功结束时，通过独立任务查询 `GET /v1/magpie/usage/requests?period=7d&limit=10&route=<十进制请求 ID>`。固件把 SSE 的 `route.id` 从 36 进制转成整数，与用量记录的 `route_id` 比对，再核对时间、客户端、供应商、模型、状态码和尝试次数。只接受唯一的最终记录，跳过已转交给下一次尝试的记录。
+
+左下角显示最近成功完成的模型和账号。右侧卡片只在对应请求已完成并匹配时显示账号，较长的名称会缩略。进行中的请求不沿用上次账号。用量记录缺失、匹配有歧义或密钥无权读取时，左下角账号显示“--”，SSE 动画照常播放。
+
+在旧版 trace / 会话模式下，开启后第二页使用接口提供的账号名称，没有可靠账号数据时显示供应商。会话兼容模式通过同一会话和请求 ID 匹配账号，核对供应商或最终模型，仅为已完成请求的最后一次尝试标注账号；兼容路由模型前缀与用量供应商不同的情况（如 `openai` 与 `codex`）。账号名称只缓存在内存中，切换设置会清空路由缓存并重新采集。
 
 ### 地址、API Key 和访问码从哪里获取
 
@@ -134,13 +138,13 @@ AXP2101 的 USB 插入、拔出和 PWR 按键事件统一处理：主循环每 5
 | 电池亮屏 | 30 秒 | 30 秒 | 第二屏已连接 SSE 时为 1 秒，其他情况为 30 秒 |
 | 电池熄屏 | 60 秒 | 60 秒 | 60 秒 |
 
-路由列为事件消费或旧版轮询间隔，并非新连接的建立频率。网络任务串行执行，上游响应慢时实际间隔会延长。
+路由列为事件消费或旧版轮询间隔，并非新连接的建立频率。额度、用量汇总和路由事件按顺序处理，上游响应慢时实际间隔会延长。SSE 模式下，账号查询单独执行，仅在开启对应设置且第二屏亮着时发起。最多每秒查询一次，每条记录在 10 秒内最多查询三次。遇到 HTTP 401、403 或 429 时暂停查询 60 秒。
 
 - `sse`：首选 [Magpie #3387](https://github.com/yetone/magpie/issues/3387) 合入的只读事件接口（v0.1.2783 起）。先读取快照，再使用游标打开持久的 SSE 连接，按顺序消费事件；不依赖最近请求表或会话 ID。服务端每 15 秒发送心跳；断流、超时、HTTP 409 或 `reset` 后重新取快照，初次连接及重连不播放历史动画。`dropped` 移除未完成路由，不显示为成功。
 - `trace`：仅 SSE 接口返回 HTTP 404 时回退；认证或连接故障不降级。旧版 trace 返回 403 时进入 `sessions`。
 - `sessions`：约每 10 秒从当日最近 100 条请求发现最多四个会话，读取每个会话最新路由。新会话可能在首次请求完成后才被发现；短请求可能跨过中间状态。
 
-配置页状态显示“实时脱敏事件流”即可确认 `routeMode: sse`。该模式无法按真实账号或后台调用标记过滤，因为上游不提供这些字段；设置会保留，旧版模式仍可使用。推荐普通只读网关密钥，例如 `magpie gateway-key add Screen --read-only`。
+配置页状态显示“实时脱敏事件流”即可确认 `routeMode: sse`。SSE 不提供后台任务标记，“包含后台路由调用”仅对旧版接口生效。可在 `/api/status` 查看最近的账号查询状态码 `identityHttp`、匹配次数 `identityMatches` 和最近一条记录是否已取得账号 `identityReady`。状态接口不返回账号名称。推荐普通只读网关密钥，例如 `magpie gateway-key add Screen --read-only`。
 
 ## 电源与绘制
 
@@ -168,6 +172,8 @@ python3 firmware/test/route_session_test.py
 c++ -std=c++17 -Ifirmware/src firmware/test/route_event_stream_test.cpp -o /tmp/magpie-sse-test
 /tmp/magpie-sse-test
 python3 firmware/test/charging_buttons_test.py
+c++ -std=c++17 firmware/test/ui_assets_test.cpp -o /tmp/magpie-assets-test
+/tmp/magpie-assets-test
 c++ -std=c++17 firmware/test/liquid_test.cpp -o /tmp/magpie-liquid-test
 /tmp/magpie-liquid-test
 c++ -std=c++17 firmware/test/frame_clock_test.cpp -o /tmp/magpie-frame-clock-test
@@ -182,7 +188,9 @@ c++ -std=c++17 firmware/test/route_flights_test.cpp -o /tmp/magpie-route-flights
 /tmp/magpie-route-flights-test
 ```
 
-Python 回归测试使用 C++17 编译器及 PlatformIO 已下载的 ArduinoJson，支持 `CXX` 和 `SDKROOT` 环境变量。覆盖水平校准配置校验与持久化、额度字符串生命周期、64 位请求 ID、旧版真实账号匹配、闲置清空、旋转和电源策略，以及 SSE 分帧、心跳和 reset、快照基线、连续短请求、重试、丢弃和重连。
+Python 回归测试使用 C++17 编译器及 PlatformIO 已下载的 ArduinoJson，支持 `CXX` 和 `SDKROOT` 环境变量。覆盖水平校准配置校验与持久化、额度字符串生命周期、64 位请求 ID、SSE 与旧版真实账号匹配、重复记录与迟到响应、闲置清空、旋转和电源策略，以及 SSE 分帧、心跳和 reset、快照基线、连续短请求、重试、丢弃和重连。
+
+0.3.32 从 0.3.31 通过 Wi-Fi OTA 升级，原设置和 Wi-Fi 配置保留。电池供电时，第二屏使用原网关密钥成功读取用量记录，匹配到账号后仍可接收 SSE 事件并播放动画。主机回放的 164 条已完成请求均匹配到唯一账号。多次尝试和重复记录使用构造数据测试。
 
 0.3.31 从 0.3.30 通过 Wi-Fi OTA 升级，原配置保留。实机检查了三页切换、深浅色设置、SSE 事件、动画队列与帧计数，并读到了网关返回的首字和请求耗时。四路布局与重试场景通过主机测试。
 
@@ -192,7 +200,7 @@ Python 回归测试使用 C++17 编译器及 PlatformIO 已下载的 ArduinoJson
 
 `standalone_device_test.py` 是会修改设备配置的专用板上集成测试，只适用于尚未配置真实 API Key 的测试板。必须设置 `DEVICE_HOST`；认证使用 `DEVICE_KEY` 或本地 `.local/device-config.json` 中的配对密钥。测试结束会清除测试密钥，不用于日常已配置设备。
 
-界面资源已预生成，普通构建无需图像工具。重新生成需 Pillow、resvg-py 和 macOS STHeiti Medium 字体。在仓库根目录运行 `python3 scripts/generate_ui_assets.py` 生成通用资源，运行 `python3 scripts/generate_route_assets.py` 生成路由页字体、图标与振翅动画。
+界面资源已预生成，普通构建无需图像工具。42 像素字体只用于今日用量总数，88 像素字体只用于额度和充电百分比。修改数字格式时，请同步检查 `scripts/generate_ui_assets.py` 中的字符集和 `firmware/test/ui_assets_test.cpp`。重新生成需 Pillow、resvg-py 和 macOS STHeiti Medium 字体。在仓库根目录运行 `python3 scripts/generate_ui_assets.py` 生成通用资源，运行 `python3 scripts/generate_route_assets.py` 生成路由页字体、图标与振翅动画。
 
 旧桥接的 `state`/`config` 命令不适用于独立固件。维护接口 `/api/config`、`/api/status`、`/api/wifi`、`/api/preview`、`/api/wake`、`/api/refresh` 和 `/update` 均要求 `X-Magpie-Key`，可使用设备访问码或已有配对密钥。
 

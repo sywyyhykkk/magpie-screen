@@ -88,6 +88,38 @@ inline String urlEncode(const String &s) {
   }
   return out;
 }
+// Optional usage joins run off the SSE task. Slow responses, permission
+// failures and delayed ledger writes cannot block stream consumption.
+struct IdentityJob {
+  PollJob connection;
+  uint32_t generation;
+  route_identity::Key key;
+  String account;
+  int code=0;
+};
+QueueHandle_t identityJobs=nullptr, identityResults=nullptr;
+inline void identityTask(void *) {
+  for (;;) {
+    IdentityJob *job;
+    xQueueReceive(identityJobs,&job,portMAX_DELAY);
+    char id[24];
+    snprintf(id,sizeof(id),"%llu",static_cast<unsigned long long>(job->key.id));
+    StaticJsonDocument<768> filter;
+    filter["total"]=true;
+    auto fields=filter["rows"].createNestedObject();
+    for (const char *field:{"route_id","t","agent","provider","model","served",
+                            "status","tries","handed_on","providerAccount"})
+      fields[field]=true;
+    NetworkDocument page(24576);
+    String error;
+    // The rolling period covers calls that finish across local midnight.
+    String path=String("/v1/magpie/usage/requests?period=7d&limit=10&route=")+id;
+    if (fetchMagpie(job->connection,path,page,filter,job->code,error) && !page.overflowed())
+      job->account=route_identity::match(job->key,page.as<JsonObjectConst>());
+    xQueueSend(identityResults,&job,portMAX_DELAY);
+  }
+}
+
 struct SessionPoller {
   struct UsageAccount {
     String provider, model, name;

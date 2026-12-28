@@ -27,6 +27,7 @@ inline String operator+(const String&a,const String&b){return std::string(a)+std
 inline String operator+(const String&a,const char*b){return std::string(a)+b;}
 inline String operator+(const char*a,const String&b){return a+std::string(b);}
 #include <ArduinoJson.h>
+#include "route_identity.h"
 namespace ArduinoJson {template<> struct Converter<String> {
 static bool checkJson(JsonVariantConst v){return v.is<const char*>();}
 static String fromJson(JsonVariantConst v){return v.as<std::string>();}
@@ -62,7 +63,7 @@ bool fetchMagpie(const PollJob &,const String &path,JsonDocument &body,JsonDocum
 }
 ''' + network[network.index('struct SessionPoller {'):network.index('// The legacy data channels')] + r'''
 struct DeviceConfig {bool background=false,showIdentity=false;};
-struct Adapter {DynamicJsonDocument routes{98304};bool baseline[3]={};uint32_t pid=0,seq=0,routeActivityAt=0;
+struct Adapter {route_identity::History identities;DynamicJsonDocument routes{98304};bool baseline[3]={};uint32_t pid=0,seq=0,routeActivityAt=0;
 ''' + data[data.index('  bool trace('):data.rindex('\n};')] + r'''
 };
 int main(){
@@ -204,6 +205,82 @@ int main(){
   assert(feedOut["route"]["ms"].isNull() && feedOut["route"]["attempt"].isNull());
   assert(feed.routes.size()==0);
   baselinePacket(4);assert(!feed.routeFeed(p.as<JsonObjectConst>(),feedOut.as<JsonObject>()));assert(feedOut["route"]["targets"].size()==0);
+  using namespace route_identity;
+  assert(decode("magpie32")==1746789740750ULL);
+  assert(decode("1y2p0ij32e8e7")==INT64_MAX);
+  for(const char *bad:{"","0","01","abc:1","A1","1y2p0ij32e8e8","zzzzzzzzzzzzzz"})
+    assert(!decode(bad));
+
+  baselinePacket(5);
+  event("magpie32","attempt_done",1,"claude","first",true);
+  event("magpie32","done",2,"openai","final");
+  auto fin=p["events"][1]["route"].as<JsonObject>();
+  fin["time"]="2026-12-28T08:00:00Z";fin["status"]=200;
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),true);
+  assert(feedOut["route"]["sse"]==true);
+  auto pending=feed.identities.next(clockMs);
+  assert(pending && pending->key.id==1746789740750ULL);
+  Key key=pending->key;
+  ++pending->reads;pending->checked=clockMs;
+  assert(!feed.identities.next(clockMs+999) && feed.identities.next(clockMs+1000));
+  assert(!feed.identities.next(clockMs+10000));
+  DynamicJsonDocument page(4096);
+  assert(!deserializeJson(page,R"({"total":2,"rows":[
+    {"route_id":1746789740750,"handed_on":true,"providerAccount":"wrong"},
+    {"route_id":1746789740750,"t":"2026-12-28T08:00:00Z","agent":"codex",
+     "provider":"codex","model":"requested","served":"final","status":200,
+     "tries":2,"providerAccount":"right@example.test"}]})"));
+  auto matchPage=[&](){return match(key,page.as<JsonObjectConst>());};
+  assert(matchPage()=="right@example.test");
+  auto first=page["rows"][0].as<JsonObject>();
+  first["handed_on"]=false;assert(matchPage().isEmpty());first["handed_on"]=true;
+  page["total"]=3;assert(matchPage().isEmpty());page["total"]=2;
+  auto last=page["rows"][1].as<JsonObject>();
+  for(const char *field:{"route_id","agent","t","provider","served","status","tries","providerAccount"}) {
+    DynamicJsonDocument saved(1024);saved.set(last);
+    last[field]="";
+    if(!strcmp(field,"route_id"))last[field]=1746789740751ULL;
+    if(!strcmp(field,"served"))last[field]="other";
+    if(!strcmp(field,"provider"))last[field]="claude";
+    if(!strcmp(field,"tries"))last[field]=1;
+    assert(matchPage().isEmpty());
+    last.set(saved.as<JsonObjectConst>());
+  }
+  assert(feed.identities.resolve(key,matchPage()));
+  assert(!feed.identities.next(clockMs+2000));
+  auto visible=feedOut["route"]["targets"].as<JsonArrayConst>();
+  assert(feed.identities.forTarget(visible[0]) && !feed.identities.forTarget(visible[1]));
+  auto activityBefore=feed.routeActivityAt;
+  assert(activityBefore==clockMs);
+  // A second request to the same destination never inherits a prior account.
+  p["snapshot"]=false;p["events"].as<JsonArray>().clear();
+  event("magpie33","attempt",1,"openai","final");
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),true);
+  assert(!feed.identities.forTarget(feedOut["route"]["targets"][0]));
+  assert(feed.identities.entries.back().account=="right@example.test");
+  p["events"].as<JsonArray>().clear();
+  event("magpie33","done",1,"openai","final");
+  p["events"][0]["route"]["time"]="2026-12-28T08:00:01Z";
+  p["events"][0]["route"]["status"]=200;
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),true);
+  assert(!feed.identities.resolve(key,"late") && feed.identities.entries.size()==1);
+  assert(feed.identities.entries.back().account.isEmpty());
+  Key second=feed.identities.entries.back().key;
+  assert(feed.identities.resolve(second,"second"));
+  clockMs+=10000;
+  assert(feed.clearIdleRoute(feedOut.as<JsonObject>(),clockMs));
+  assert(feed.identities.entries.empty() && !feed.identities.resolve(second,"late"));
+  baselinePacket(6);
+  event("magpie34","done",1,"openai","final");
+  p["events"][0]["route"]["time"]="2026-12-28T08:00:02Z";
+  p["events"][0]["route"]["status"]=200;
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),false);
+  assert(feed.identities.entries.empty());
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),true);
+  assert(feed.identities.entries.size()==1);
+  baselinePacket(7);
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),true);
+  assert(feed.identities.entries.empty());
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
@@ -212,4 +289,4 @@ with tempfile.TemporaryDirectory() as tmp:
     if os.environ.get('SDKROOT'):command+=['-isysroot',os.environ['SDKROOT']]
     command += [str(path/'test.cpp'),'-I'+str(root/'firmware/src'),'-I'+str(root/'firmware/.pio/libdeps/liquid/ArduinoJson/src'),'-o',str(path/'test')]
     subprocess.run(command,check=True);subprocess.run([str(path/'test')],check=True)
-print('PASS: 64-bit session discovery, route sorting and bounded eviction, SSE baseline/drop/fallback/short request/reconnect')
+print('PASS: 64-bit session discovery, route sorting and bounded eviction, SSE events and identity joins, retries, stale replies, idle and reconnect')
