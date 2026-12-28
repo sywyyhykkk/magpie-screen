@@ -1,4 +1,4 @@
-# Magpie Screen 独立固件 0.3.29
+# Magpie Screen 独立固件 0.3.30
 
 适用硬件：Waveshare ESP32-S3-Touch-AMOLED-2.16，CO5300 480×480 AMOLED、QMI8658、CST92xx、AXP2101、16 MB Flash、8 MB OPI PSRAM。固件直接通过 Wi-Fi 读取 Magpie；日常无需运行网页预览或 USB 桥接。
 
@@ -168,6 +168,8 @@ c++ -std=c++17 -Ifirmware/src firmware/test/route_event_stream_test.cpp -o /tmp/
 python3 firmware/test/charging_buttons_test.py
 c++ -std=c++17 firmware/test/liquid_test.cpp -o /tmp/magpie-liquid-test
 /tmp/magpie-liquid-test
+c++ -std=c++17 firmware/test/frame_clock_test.cpp -o /tmp/magpie-frame-clock-test
+/tmp/magpie-frame-clock-test
 c++ -std=c++17 firmware/test/power_policy_test.cpp -o /tmp/magpie-power-test
 /tmp/magpie-power-test
 c++ -std=c++17 firmware/test/charging_mode_test.cpp -o /tmp/magpie-charging-test
@@ -179,6 +181,8 @@ c++ -std=c++17 firmware/test/route_flights_test.cpp -o /tmp/magpie-route-flights
 ```
 
 Python 回归测试使用 C++17 编译器及 PlatformIO 已下载的 ArduinoJson，支持 `CXX` 和 `SDKROOT` 环境变量。覆盖水平校准配置校验与持久化、额度字符串生命周期、64 位请求 ID、旧版真实账号匹配、闲置清空、旋转和电源策略，以及 SSE 分帧、心跳和 reset、快照基线、连续短请求、重试、丢弃和重连。
+
+0.3.30 修复了长时间熄屏后唤醒时画面可能停住的问题。旧版用有符号差值判断下一帧是否到期，熄屏超过约 35 分 47 秒后，可能把已经到期的帧当成未来的帧。新版按无符号时间差调度。主机测试模拟了熄屏 1 到 120 分钟后唤醒和微秒计数器回绕。实机从 0.3.29 通过 Wi-Fi OTA 升级后，连续切换第 2、1、2、3 页均有新帧，SSE 路由动画恢复，原配置保留。
 
 0.3.29 实机验证：通过 Wi-Fi OTA 从 0.3.28 更新成功，固件重启、三项采集均连接正常，路由模式从 `sessions` 切换为 `sse`，已有配置保持不变。
 

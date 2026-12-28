@@ -1,5 +1,6 @@
 #include "config_page.h"
 #include "charging_mode.h"
+#include "frame_clock.h"
 #include "wifi_diagnostics.h"
 
 #include "liquid.h"
@@ -24,7 +25,7 @@
 constexpr int W = 480, H = 24;
 // Leave 5px of headroom at full quota; keep the physics and volume solver intact.
 constexpr float kLiquidMaxFill = (480.f - 5) / 480;
-constexpr char VERSION[] = "0.3.29";
+constexpr char VERSION[] = "0.3.30";
 Arduino_ESP32QSPI bus(12, 38, 4, 5, 6, 7, false);
 Arduino_CO5300 display(&bus, 39, 0, false, 480, 480, 0, 0, 0, 0);
 class StripCanvas : public Arduino_Canvas {
@@ -133,9 +134,9 @@ float sampleX = 0, sampleY = 0, sampleZ = 0, sampleGyroZ = NAN;
 uint32_t motionSampleAt = 0, motionSampleSequence = 0;
 int screen = 1, rotation = 0;
 OrientationTransition orientation;
-uint32_t nextFrame = 0, lastStep = 0, lastSample = 0, lastReport = 0,
+FrameClock frameClock;
+uint32_t lastStep = 0, lastSample = 0, lastReport = 0,
          frames = 0, lastState = 0, lastPmu = 0, lastMotion = 0;
-constexpr uint32_t kFrameUs = 16667; // 60 fps cap
 // Palette is indexed by depth below the surface in quarter pixels.
 constexpr int kPalette = 1800, kSurfaceIndex = 32;
 String key, ssid, password, line;
@@ -1048,7 +1049,7 @@ void setup() {
                           0);
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
   lastStep = lastSample = micros();
-  nextFrame = lastStep + kFrameUs;
+  frameClock.lastTick = lastStep;
   lastReport = millis();
   lastActivity = millis();
   pollJobs = xQueueCreate(1, sizeof(PollJob *));
@@ -1154,13 +1155,10 @@ void loop() {
       fill = 0;
     fluid.step(motion, viscosity, fill * kLiquidMaxFill, dt);
   }
-  if ((int32_t)(now - nextFrame) < 0) {
+  if (!frameClock.ready(now)) {
     delay(1);
     return;
   }
-  nextFrame += kFrameUs;
-  if ((int32_t)(now - nextFrame) > (int32_t)kFrameUs)
-    nextFrame = now + kFrameUs;
   bool moving = fabsf(fill - wanted) > .0002f || !fluid.settled(target);
   bool turning=orientation.active(millis());
   float contentAngle=orientation.sample(millis());
