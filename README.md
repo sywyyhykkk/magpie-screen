@@ -8,7 +8,7 @@ Magpie 的独立 Wi-Fi 数据屏与 Web 预览工具。开发板直接读取 Mag
 | --- | --- | --- |
 | [![液体余量实拍](docs/images/device-quota.jpg)](docs/images/device-quota.jpg) | [![实时路由实拍](docs/images/device-route.jpg)](docs/images/device-route.jpg) | [![今日概览实拍](docs/images/device-overview.jpg)](docs/images/device-overview.jpg) |
 
-Waveshare ESP32-S3-Touch-AMOLED-2.16 实机照片。路由图中的账号使用匿名编号。
+Waveshare ESP32-S3-Touch-AMOLED-2.16 实机照片。中间为旧版路由页，新版见下方[路由与动画](#路由与动画)。
 
 ## 项目组成
 
@@ -18,7 +18,7 @@ Waveshare ESP32-S3-Touch-AMOLED-2.16 实机照片。路由图中的账号使用�
 | --- | --- | --- |
 | Web 预览 | Vue + TypeScript，用于界面设计与交互调试 | 液体余量、实时路由、今日概览三页预览；真实数据与模拟场景切换、液体黏性与旋转调节、并发路由动画 |
 | Web 数据服务 | Node.js + TypeScript，为本机预览采集与整理 Magpie 数据 | 额度、路由与今日用量的只读代理；会话发现、增量事件处理、账号匿名化、设备配置页跳转 |
-| 开发板固件 0.3.30 | C++ + Arduino，PlatformIO 构建，通过 Wi-Fi 独立采集与原生分块渲染 | 三页显示与实体按键切换、液体重力运动、SSE 实时路由动画、停稳后内容翻正；充电模式、设备端配置、热点配网、OTA、USB / 电池亮度与熄屏策略 |
+| 开发板固件 0.3.31 | C++ + Arduino，PlatformIO 构建，通过 Wi-Fi 独立采集与原生分块渲染 | 三页显示与实体按键切换、液体重力运动、SSE 实时路由动画、停稳后内容翻正；充电模式、设备端配置、热点配网、OTA、USB / 电池亮度与熄屏策略 |
 
 日常仅需开发板联网，并保持 Magpie 服务可访问；Magpie 可以运行在 Mac 或其他主机。三页固件与操作说明见 [firmware/](firmware/README.md)。当前使用 Wi-Fi，未接入 BLE。原生固件保留三页数据功能与液体运动，文字与图标在旋转停稳后按 90° 翻正。
 
@@ -89,6 +89,14 @@ USB 插拔通过 AXP2101 的电源事件处理，事件标志每 50 ms 读取一
 - **视图**：液体余量、路由动画、今日概览。数据适配器和画面组件独立，可分别扩展。
 
 ## 路由与动画
+
+固件 0.3.31 的第二屏默认使用深色。在开发板配置页的「02 / 页面与液体」中勾选「第二屏使用浅色背景」并保存，即可切换为浅色。喜鹊振翅飞过 Magpie，去程携带实心圆，回程携带空心圆。底部显示当前请求的首字耗时、请求耗时和尝试次数。具体口径见[固件说明](firmware/README.md)。
+
+| 深色 · 单路 | 浅色 · 多路 |
+| --- | --- |
+| ![单路](docs/images/route-dark.png) | ![多路](docs/images/route-light.png) |
+
+上图用固件绘图代码和示例数据在电脑上渲染。网页预览保留原有布局。
 
 目的地仅来自实际尝试记录。同一账号的不同模型分行，并发请求保留独立事件身份；活跃目的地优先显示，更多记录在控制台列出。
 

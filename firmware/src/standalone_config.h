@@ -7,7 +7,7 @@
 struct DeviceConfig {
   String url, apiKey, provider = "codex", accountId, windowId;
   String liquidTheme = "auto", quotaIcon = "auto";
-  bool background = false, showIdentity = false;
+  bool background = false, showIdentity = false, routeLight = false;
   bool wifiCompatibility = false;
   float accelBiasXG = 0, accelBiasYG = 0;
   float levelOffsetDegrees = 0;
@@ -74,6 +74,8 @@ inline void configJSON(JsonObject c, const DeviceConfig &v,
     c["apiKey"] = v.apiKey;
   else
     c["hasApiKey"] = !v.apiKey.isEmpty();
+  // Older firmware stops parsing at an unknown key. Keep legacy fields first.
+  if (!secrets || v.routeLight) c["routeLight"] = v.routeLight;
 }
 inline bool parseConfig(JsonObject c, DeviceConfig &v, String &error) {
   auto fail = [&](const char *s) {
@@ -117,12 +119,14 @@ inline bool parseConfig(JsonObject c, DeviceConfig &v, String &error) {
       if (k == "liquidTheme") v.liquidTheme = p.value().as<String>();
       else v.quotaIcon = p.value().as<String>();
     } else if (k == "background" || k == "showIdentity" || k == "alwaysOn" || k == "wakeOnData" ||
-               k == "clearApiKey" || k == "wifiCompatibility") {
+               k == "routeLight" || k == "clearApiKey" || k == "wifiCompatibility") {
       if (!p.value().is<bool>())
         return fail("Invalid switch");
       bool b = p.value();
       if (k == "background")
         v.background = b;
+      if (k == "routeLight")
+        v.routeLight = b;
       if (k == "showIdentity")
         v.showIdentity = b;
       if (k == "wifiCompatibility")

@@ -9,17 +9,27 @@ constexpr uint32_t launchGap = 240;
 constexpr size_t capacity = 64;
 
 inline int rowY(int index, int count) {
-  return count <= 1 ? 240 : count == 2 ? 176 + index * 128
-                          : count == 3 ? 132 + index * 108 : 100 + index * 92;
+  return count <= 1 ? 211 : count == 2 ? 145 + index * 132
+                          : count == 3 ? 119 + index * 92 : 106 + index * 70;
 }
 
 struct Point { float x, y; };
+
+inline float ease(float t) { return t*t*(3.f-2.f*t); }
+
+// Each leg meets the top edge of the hub. Delay descent to the lower
+// destinations until the bird has cleared the hub's right edge.
 inline Point position(float t, bool destination, int targetY, bool returning) {
   if (returning) t = 1.f - t;
-  const float x = destination ? 222.f : 84.f;
-  const float endX = destination ? 270.f : 146.f;
-  const float endY = destination ? float(targetY) : 240.f;
-  return {x + (endX - x) * t, 240.f + (endY - 240.f) * t};
+  const float lift = 16.f*t*(1.f-t);
+  if (!destination)
+    return {104.f + 88.f*t, 211.f - 56.f*ease(t) - lift};
+  float u = t < .36f ? 0 : (t-.36f)/.64f;
+  return {216.f + 84.f*t, 155.f + (targetY-155)*ease(u) - lift};
+}
+
+inline Point hover(float t, bool returning) {
+  return {192.f + 24.f*(returning ? 1.f-t : t), 155.f - 7.f*t*(1.f-t)};
 }
 
 template <typename Kind> uint32_t lifetime(const Kind &kind) {
@@ -30,7 +40,7 @@ inline int32_t elapsed(uint32_t now, uint32_t start) {
   return static_cast<int32_t>(now - start);
 }
 
-// The bird disappears on arrival; the queue retains the hidden hub pause.
+// Travel and the short hover above the hub occupy separate time windows.
 inline bool active(uint32_t now, uint32_t start) {
   const auto age = elapsed(now, start);
   return age >= 0 && age < static_cast<int32_t>(duration);

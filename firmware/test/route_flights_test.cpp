@@ -50,7 +50,7 @@ int main() {
   assert(active(next, next));
   assert(enqueue("1:100", next) == next + duration);
 
-  // Both directions disappear at the hub for 500ms before the next leg starts.
+  // Both directions hover over the hub for 500ms before the next leg starts.
   for (const std::string arrival : {"request", "response"}) {
     flights.clear();
     const uint32_t start = UINT32_MAX - 400;
@@ -109,19 +109,24 @@ int main() {
   assert(wrapped==uint32_t(UINT32_MAX-100+launchGap));
   assert(active(wrapped,flights[0].start) && active(wrapped,flights[1].start));
 
-  // Every frame follows the actual wire, for all layouts and both directions.
+  // Both directions follow the same arc and meet the hover without a jump.
   for(int count=1;count<=4;count++) for(int row=0;row<count;row++) {
     const int y=rowY(row,count);
-    for(bool returning:{false,true}) for(int ms=0;ms<=int(duration);ms++) {
-      const float t=progress(1000+ms,1000);
-      const auto left=position(t,false,y,returning);
-      assert(left.y==240.f && left.x>=84.f && left.x<=146.f);
-      const auto right=position(t,true,y,returning);
-      assert(std::abs((right.x-222.f)*(y-240.f)-(right.y-240.f)*48.f)<.01f);
-      if(ms==0 || ms==int(duration)) {
-        const bool atEnd=returning ? ms==0 : ms==int(duration);
-        assert(right.x==(atEnd?270.f:222.f));
-        assert(right.y==(atEnd?float(y):240.f));
+    int half=count==4?32:count==3?42:53;
+    assert(y-half>68 && y+half<353);
+    if(row) assert(y-rowY(row-1,count)>half*2);
+    for(bool back:{false,true}) {
+      auto incoming=position(1,back,y,back), outgoing=position(0,!back,y,back);
+      assert(incoming.x==hover(0,back).x && incoming.y==hover(0,back).y);
+      assert(outgoing.x==hover(1,back).x && outgoing.y==hover(1,back).y);
+      for(int ms=0;ms<=int(duration);ms++) {
+        float t=progress(1000+ms,1000);
+        auto l=position(t,false,y,back), r=position(t,true,y,back);
+        assert(l.x>=104 && l.x<=192 && l.y>=150 && l.y<=211);
+        assert(r.x>=216 && r.x<=300 && r.y>85 && r.y<335);
+        if(r.x<246) assert(r.y<=155);
+        auto inverse=position(1-t,true,y,!back);
+        assert(std::abs(r.y-inverse.y)<.001f);
       }
     }
   }

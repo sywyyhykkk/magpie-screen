@@ -10,7 +10,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <Arduino_GFX_Library.h>
-#include "ui_render.h"
+#include "route_view.h"
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <SensorQMI8658.hpp>
@@ -25,7 +25,7 @@
 constexpr int W = 480, H = 24;
 // Leave 5px of headroom at full quota; keep the physics and volume solver intact.
 constexpr float kLiquidMaxFill = (480.f - 5) / 480;
-constexpr char VERSION[] = "0.3.30";
+constexpr char VERSION[] = "0.3.31";
 Arduino_ESP32QSPI bus(12, 38, 4, 5, 6, 7, false);
 Arduino_CO5300 display(&bus, 39, 0, false, 480, 480, 0, 0, 0, 0);
 class StripCanvas : public Arduino_Canvas {
@@ -462,6 +462,10 @@ void status(JsonObject s) {
   s["wifiStatus"] = int(WiFi.status());
   s["wifiCompatibility"] = config.wifiCompatibility;
   s["ssid"] = WiFi.status() == WL_CONNECTED ? WiFi.SSID() : ssid;
+  s["routeFlights"] = flights.size();
+  s["routeAttempt"] = data["route"]["attempt"];
+  s["routeTtftMs"] = data["route"]["ttft_ms"];
+  s["routeMs"] = data["route"]["ms"];
   s["routeTargets"] = data["route"]["targets"].size();
   s["paired"] = key.length() > 0;
   s["imu"] = imuOK;
@@ -820,8 +824,6 @@ void renderOTA(bool force) {
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 }
 String value(JsonVariant v) { return v.isNull()?"--":v.as<String>(); }
-int routeY(int i,int n) { return route_flights::rowY(i,n); }
-void bird(Arduino_Canvas &c,int x,int y,bool facingLeft) { icon(c,x-16,y-16,icon_magpie32,false,facingLeft); }
 void drawUI(Arduino_Canvas &c,int) {
   constexpr uint16_t muted=0x9cd3, green=0xaeea;
   if(chargingMode.active) {
@@ -860,7 +862,12 @@ void drawUI(Arduino_Canvas &c,int) {
     if(noticeUntil&&(int32_t)(noticeUntil-millis())>0) centered(c,240,362,quotaNotice,uiFont18,green);
     return;
   }
-  uiText(c,24,42,screen==2?"实时路由":"今日概览",uiFont22,green);
+  if (screen==2) {
+    route_view::draw(c,data["route"].as<JsonObjectConst>(),flights,channelOK[2],
+                     config.routeLight,config.showIdentity,millis());
+    return;
+  }
+  uiText(c,24,42,"今日概览",uiFont22,green);
   if(screen==3) {
     bool known=batteryPresent && batteryPercent>=0 && batteryPercent<=100;
     bool isCharging=batteryPresent && charging;
@@ -877,45 +884,9 @@ void drawUI(Arduino_Canvas &c,int) {
     } else if(known) c.fillRect(iconX+3,32,(21*batteryPercent+50)/100,9,color);
     uiText(c,labelX,44,label,uiFont18,color);
   }
-  uiText(c,410,42,channelOK[screen==2?2:1]?"实时":"断开",uiFont18,muted);
+  uiText(c,410,42,channelOK[1]?"实时":"断开",uiFont18,muted);
   c.drawFastHLine(24,57,432,0x3186);
-  if(screen==2) {
-    auto r=data["route"]; auto targets=r["targets"].as<JsonArray>();
-    String source=r["sources"][0]|"codex";
-    icon(c,36,208,providerIcon(source),source!="claude");
-    String name=source; if(name.length()) name.setCharAt(0,toupper(name[0]));
-    centered(c,54,268,name,uiFont22);
-    c.drawFastHLine(84,240,62,0x52aa);
-    c.fillRoundRect(146,200,76,80,4,0x1924); c.drawRoundRect(146,200,76,80,4,green);
-    icon(c,164,208,icon_magpie40); centered(c,184,268,"magpie",uiFont18,green);
-    int i=0;
-    for(JsonObject t:targets) {
-      int y=routeY(i,targets.size()); c.drawLine(222,240,270,y,0x52aa);
-      c.fillRoundRect(270,y-42,186,84,3,0x10c3); c.drawRoundRect(270,y-42,186,84,3,0x3186);
-      String account=config.showIdentity?String(t["account"]|""):String(""); if(!account.length()) account="账号 0"+String(i+1);
-      uiText(c,280,y-17,account,uiFont18,muted,166);
-      uiText(c,280,y+7,value(t["model"]),uiFont18,0x5e7c,166);
-      uiText(c,280,y+31,t["failed"]==true?"失败":t["done"]==true?"已结束":"正在响应",uiFont18,muted);
-      i++;
-    }
-    if(!i) { c.drawFastHLine(222,240,48,0x52aa); centered(c,360,248,"等待请求",uiFont22,muted); }
-    const uint32_t now = millis();
-    for(auto &f:flights) {
-      if (!route_flights::active(now, f.start)) continue;
-      const bool destination=f.kind=="attempt"||f.kind=="response";
-      int y2=240;
-      if(destination) {
-        int index=0;
-        for(JsonObject a:targets) { if(f.target==(a["key"]|"")) break; index++; }
-        // A hidden/removed destination must never fly to an unrelated row.
-        if(index >= (int)targets.size()) continue;
-        y2=routeY(index,(int)targets.size());
-      }
-      bool returning=f.kind=="response"||f.kind=="result";
-      auto point=route_flights::position(route_flights::progress(now,f.start),destination,y2,returning);
-      bird(c,lroundf(point.x),lroundf(point.y),returning);
-    }
-  } else {
+  {
     auto u=data["usage"];
     uiText(c,24,110,value(u["total"]),uiFont42);
     uiText(c,278,106,"Token · 含缓存",uiFont18,muted);
@@ -1162,7 +1133,14 @@ void loop() {
   bool moving = fabsf(fill - wanted) > .0002f || !fluid.settled(target);
   bool turning=orientation.active(millis());
   float contentAngle=orientation.sample(millis());
-  bool flying = !chargingMode.active && screen == 2 && !flights.empty();
+  const bool routing = !chargingMode.active && !setupMode && screen == 2;
+  bool flying = routing && !flights.empty();
+  static uint32_t lastTimerPaint = 0;
+  if (routing && channelOK[2] && data["route"]["state"]=="pending" &&
+      !data["route"]["startedAt"].isNull() && millis()-lastTimerPaint>=100) {
+    lastTimerPaint=millis();
+    dirty=true;
+  }
   if (!dirty && !turning && !orientation.wasActive && !(screen == 1 && !setupMode && !chargingMode.active && known && moving) &&
       !flying)
     return;
@@ -1217,7 +1195,7 @@ void loop() {
         }
       }
     } else
-      c.fillScreen(chargingMode.active ? 0x0000 : 0x0861);
+      c.fillScreen(chargingMode.active ? 0x0000 : routing ? route_view::theme(config.routeLight).bg : 0x0861);
     // Rotate only the content; liquid remains in the physical gravity frame.
     const uint16_t *ui=overlay.getFramebuffer();
     for(int row=0;row<H;row++) {
@@ -1373,8 +1351,10 @@ void networkIO() {
       if(i==2 && r->mode.length())routeMode=r->mode;
       channelOK[i] = ok;
       channelError[i] = r->error;
-      if (ok) {
-        channelTime[i] = millis();
+      if (ok) channelTime[i] = millis();
+      const bool heartbeat = i==2 && r->mode=="sse" && r->body["snapshot"]==false &&
+                             !r->body["events"].size() && adapter.baseline[2];
+      if (ok && !heartbeat) {
         bool changed = false;
         auto root = data.as<JsonObject>();
         if (root.isNull())
@@ -1434,7 +1414,7 @@ void networkIO() {
         if (before != jsonText(root[section]))
           dirty = true;
         data.garbageCollect();
-      } else
+      } else if (!ok)
         adapter.baseline[i] = false;
       if (wasOK != ok)
         dirty = true;
@@ -1467,7 +1447,11 @@ void networkIO() {
   uint32_t now = millis();
   for (int n = 0; n < 3; n++) {
     int i = (pollCursor + n) % 3;
-    if (due[i] && (int32_t)(now - due[i]) < 0)
+    // Keep an already-open SSE stream responsive while looking at the route
+    // page on battery. Other channels retain their normal power policy.
+    const bool live = i==2 && routeMode=="sse" && channelOK[2] && screen==2 &&
+                      !screenOff && !chargingMode.active && !setupMode;
+    if (due[i] && (int32_t)(now - due[i]) < 0 && !(live && now-channelTime[i]>=1000))
       continue;
     auto *job = new PollJob{config.url, config.apiKey, i, configRevision,
                             i == 2 && adapter.baseline[2] ? adapter.seq : 0, config.background, config.showIdentity};
@@ -1475,7 +1459,7 @@ void networkIO() {
                                     : i == 1 ? 15000
                                              : 10000)
                                  : pollInterval;
-    due[i] = now + interval;
+    due[i] = now + (live ? 1000u : interval);
     networkBusy = true;
     pollCursor = (i + 1) % 3;
     xQueueSend(pollJobs, &job, 0);

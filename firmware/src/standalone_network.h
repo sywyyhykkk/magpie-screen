@@ -50,7 +50,7 @@ inline void makeFilter(int channel, JsonDocument &d, bool showIdentity = false) 
       d[k] = true;
     auto r = d["routes"].createNestedObject();
     for (const char *k :
-         {"id", "agent", "kind", "provider", "model", "done", "status", "error"})
+         {"id", "agent", "kind", "provider", "model", "done", "status", "error", "ms", "ttft"})
       r[k] = true;
     for (const char *list : {"order", "left"}) {
       auto s = r[list].createNestedObject();
@@ -124,7 +124,7 @@ struct SessionPoller {
     for(const auto &session:sessions) {
       StaticJsonDocument<2048> filter;filter["seq"]=true;
       auto f=filter.createNestedObject("route");
-      for(const char *k:{"id","agent","kind","model","done","status","error","ttft_ms"})f[k]=true;
+      for(const char *k:{"id","agent","kind","model","done","status","error","ttft_ms","ms"})f[k]=true;
       auto t=f["tries"].createNestedObject();
       for(const char *k:{"model","done","status","fail"})t[k]=true;
       DynamicJsonDocument response(12288);
@@ -187,7 +187,7 @@ struct RouteFeed {
     if(snapshot) {
       StaticJsonDocument<768> filter;filter["cursor"]=true;filter["active"]=true;
       auto row=filter["routes"].createNestedObject();
-      for(const char *k:{"id","agent","provider","model","attempt","phase","status","failed","ttft_ms"})row[k]=true;
+      for(const char *k:{"id","agent","provider","model","attempt","phase","status","failed","ttft_ms","ms"})row[k]=true;
       if(!fetchMagpie(job,"/v1/magpie/route-events/snapshot",r.body,filter,r.code,r.error))return fail(r,r.error);
       cursor=String(r.body["cursor"] | "");
       if(cursor.isEmpty() || cursor.length()>128 || !r.body["routes"].is<JsonArray>() || !r.body["active"].is<int>())return fail(r,"Unexpected route snapshot");

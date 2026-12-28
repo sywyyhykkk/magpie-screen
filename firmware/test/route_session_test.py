@@ -51,7 +51,7 @@ bool fetchMagpie(const PollJob &,const String &path,JsonDocument &body,JsonDocum
   }else{
     routeFetches++;
     fixture["seq"]=23;
-    auto r=fixture.createNestedObject("route");r["id"]=requestId;r["agent"]="codex";r["done"]=requestDone;r["status"]=200;
+    auto r=fixture.createNestedObject("route");r["id"]=requestId;r["agent"]="codex";r["done"]=requestDone;r["status"]=200;r["ms"]=555;
     auto tries=r.createNestedArray("tries");
     if(retried){auto t=tries.createNestedObject();t["model"]="claude/earlier-model";t["done"]=true;t["status"]=503;}
     auto t=tries.createNestedObject();t["model"]=routeModel;t["done"]=requestDone;t["status"]=200;
@@ -73,6 +73,7 @@ int main(){
   assert(result.body["routes"][0]["id"].as<uint64_t>()==requestId);
   assert(!adapter.trace(result.body.as<JsonObjectConst>(),cfg,out.to<JsonObject>()));
   assert(out["route"]["targets"].size()==1);
+  assert(out["route"]["attempt"]==1 && out["route"]["ms"]==555);
   assert(out["route"]["events"].size()==0); // Initial session is a baseline.
   requestId++;clockMs+=1000;assert(poller.read(job,result));
   assert(adapter.trace(result.body.as<JsonObjectConst>(),cfg,out.to<JsonObject>()));
@@ -174,7 +175,35 @@ int main(){
   p["events"].as<JsonArray>().clear();event("def","started",0,"","");event("def","attempt",1,"claude","m1");event("def","attempt_done",1,"claude","m1",true);event("def","attempt",2,"codex","m2");event("def","responding",2,"codex","m2");event("def","done",2,"codex","m2");
   assert(feed.routeFeed(p.as<JsonObjectConst>(),feedOut.as<JsonObject>()));assert(feedOut["route"]["events"].size()==6);assert(feedOut["route"]["targets"].size()==2);assert(feedOut["route"]["state"]=="success");
   p["events"].as<JsonArray>().clear();assert(!feed.routeFeed(p.as<JsonObjectConst>(),feedOut.as<JsonObject>()));assert(feedOut["route"]["events"].size()==0);
-  baselinePacket(2);assert(!feed.routeFeed(p.as<JsonObjectConst>(),feedOut.as<JsonObject>()));assert(feedOut["route"]["targets"].size()==0);
+  // Snapshot starts are unknown. A retry must not reuse the first try's TTFT
+  // or treat its duration as the duration of the entire request.
+  baselinePacket(2);
+  auto live=p["routes"].as<JsonArray>().createNestedObject();
+  live["id"]="snap";live["phase"]="attempt";live["attempt"]=1;
+  assert(!feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>()));
+  assert(feedOut["route"]["startedAt"].isNull());
+  baselinePacket(3);
+  event("live","started",0,"","");
+  event("live","attempt_done",1,"codex","m1",true);
+  p["events"][1]["route"]["ttft_ms"]=444;p["events"][1]["route"]["ms"]=1200;
+  assert(feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>()));
+  assert(feedOut["route"]["ttft_ms"]==444 && feedOut["route"]["ms"].isNull());
+  auto start=clockMs; clockMs+=1500;
+  p["snapshot"]=false;p["events"].as<JsonArray>().clear();
+  event("live","attempt",2,"codex","m1");
+  assert(feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>()));
+  assert(feedOut["route"]["startedAt"]==start);
+  assert(feedOut["route"]["attempt"]==2 && feedOut["route"]["ttft_ms"].isNull());
+  assert(feedOut["route"]["targets"].size()==1 && feedOut["route"]["targets"][0]["done"]==false);
+  p["events"].as<JsonArray>().clear();
+  event("live","responding",2,"codex","m1");p["events"][0]["route"]["ttft_ms"]=258;
+  event("live","done",2,"codex","m1");p["events"][1]["route"]["ms"]=2350;
+  assert(feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>()));
+  assert(feedOut["route"]["ttft_ms"]==258 && feedOut["route"]["ms"]==2350);
+  clockMs+=10000;assert(feed.clearIdleRoute(feedOut.as<JsonObject>(),clockMs));
+  assert(feedOut["route"]["ms"].isNull() && feedOut["route"]["attempt"].isNull());
+  assert(feed.routes.size()==0);
+  baselinePacket(4);assert(!feed.routeFeed(p.as<JsonObjectConst>(),feedOut.as<JsonObject>()));assert(feedOut["route"]["targets"].size()==0);
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:

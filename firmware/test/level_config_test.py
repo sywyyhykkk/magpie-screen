@@ -76,6 +76,17 @@ int main() {
   }
   assert(defaults.levelOffsetDegrees == 0); // Older saved settings still load.
   assert(defaults.accelBiasXG == 0 && defaults.accelBiasYG == 0);
+  assert(!defaults.routeLight);
+  for (bool light : {true, false}) {
+    input.clear(); input["routeLight"] = light;
+    DeviceConfig next, rebooted;
+    assert(parseConfig(input.as<JsonObject>(), next, error));
+    configJSON(saved.to<JsonObject>(), next, true);
+    assert(parseConfig(saved.as<JsonObject>(), rebooted, error));
+    assert(rebooted.routeLight == light);
+  }
+  input["routeLight"] = "true";
+  assert(!parseConfig(input.as<JsonObject>(), defaults, error));
   assert(!defaults.wifiCompatibility); // Existing NVS records default to WPA2.
   for (bool enabled : {true, false}) {
     input.clear(); input["wifiCompatibility"] = enabled;

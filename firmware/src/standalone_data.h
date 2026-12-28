@@ -251,11 +251,17 @@ struct DataAdapter {
       nr["done"] = r["done"] | false;
       nr["status"] = r["status"] | 0;
       nr["failed"] = strlen(r["error"] | "") > 0 || (r["status"] | 0) >= 400;
+      auto tries = r["tries"].as<JsonArrayConst>();
+      nr["attempt"] = tries.size();
+      uint32_t ttft = r["ttft"] | 0u;
+      if (!ttft && tries.size()) ttft = tries[tries.size()-1]["ttft"] | 0u;
+      if (ttft) nr["ttft_ms"] = ttft;
+      if (r["done"] == true && (r["ms"] | 0u)) nr["ms"] = r["ms"];
       auto targets = nr.createNestedArray("targets");
       if (old.isNull())
         push(id, "request", "request", "");
       int index = 0;
-      for (JsonObjectConst t : r["tries"].as<JsonArrayConst>()) {
+      for (JsonObjectConst t : tries) {
         if (index >= 8)
           break;
         String account;
@@ -317,18 +323,29 @@ struct DataAdapter {
                       : ordered[0]["failed"] == true ? "failure"
                                                      : "success";
     auto sources = result.createNestedArray("sources");
-    if (!ordered.empty()) sources.add(String(ordered[0]["agent"] | "codex"));
+    // The footer follows the newest pending request, then the newest completed one.
+    if (!ordered.empty()) {
+      auto focus = ordered.front();
+      sources.add(String(focus["agent"] | "codex"));
+      for (const char *key : {"startedAt", "ttft_ms", "ms", "attempt"})
+        if (!focus[key].isNull()) result[key] = focus[key];
+    }
     auto targets = result.createNestedArray("targets");
     std::vector<String> keys;
-    for (auto r : ordered)
-      for (JsonObject t : r["targets"].as<JsonArray>()) {
+    for (auto r : ordered) {
+      auto attempts = r["targets"].as<JsonArray>();
+      const int count = attempts.size();
+      // A retry may reuse a destination. Show the newest SSE attempt first.
+      for (int index = 0; index < count; ++index) {
+        auto t = attempts[r.containsKey("ordinal") ? count-1-index : index].as<JsonObject>();
         String k = t["key"] | "";
-        if (targets.size() >= 4 ||
-            std::find(keys.begin(), keys.end(), k) != keys.end())
+        if (std::find(keys.begin(), keys.end(), k) != keys.end())
           continue;
         keys.push_back(k);
         targets.add(t);
+        if (targets.size() == 4) return;
       }
+    }
   }
   bool routeFeed(JsonObjectConst packet, JsonObject out) {
     const bool snapshot=packet["snapshot"] | false;
@@ -369,12 +386,18 @@ struct DataAdapter {
       auto row=existed?previous:routes.createNestedObject(id);
       if(!existed) {
         row["id"]=id;row["ordinal"]=++seq;row.createNestedArray("targets");
+        if (!silent && phase=="started") row["startedAt"]=millis();
         push("request","request","");
       }
       row["agent"]=String(r["agent"] | "codex");
       bool done=phase=="done", wasDone=row["done"]|false, failed=r["failed"]|false;
       row["done"]=done;row["status"]=r["status"]|0;row["failed"]=failed;
       int attempt=r["attempt"]|0;
+      if (attempt != (row["attempt"] | 0)) row.remove("ttft_ms");
+      row["attempt"]=attempt;
+      if ((r["ttft_ms"] | 0u)>0) row["ttft_ms"]=r["ttft_ms"];
+      // Before "done", ms describes one attempt, not the entire request.
+      if (done && (r["ms"] | 0u)>0) row["ms"]=r["ms"];
       if(attempt>0 && attempt<=8) {
         auto targets=row["targets"].as<JsonArray>();
         JsonObject target;
@@ -407,11 +430,18 @@ struct DataAdapter {
   }
   bool clearIdleRoute(JsonObject out,uint32_t now) {
     if(uint32_t(now-routeActivityAt)<10000) return false;
-    for(JsonPair p:routes.as<JsonObject>())
-      if(p.value()["done"]!=true) return false;
     auto r=out["route"].as<JsonObject>();
-    if(r.isNull() || r["targets"].size()==0) return false;
-    r["targets"].clear();r["sources"].clear();r["events"].clear();r["state"]="empty";
+    if(r.isNull() || r["state"]=="empty") return false;
+    bool sse=false;
+    for(JsonPair p:routes.as<JsonObject>()) {
+      if(p.value()["done"]!=true) return false;
+      sse=p.value().containsKey("ordinal");
+    }
+    // SSE completed entries are not needed to deduplicate future snapshots.
+    // Keep legacy entries for repeated trace polls.
+    if (sse) routes.to<JsonObject>();
+    r.clear();
+    r["state"]="empty";
     return true;
   }
 
