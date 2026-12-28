@@ -1,4 +1,4 @@
-# Magpie Screen 独立固件 0.3.28
+# Magpie Screen 独立固件 0.3.29
 
 适用硬件：Waveshare ESP32-S3-Touch-AMOLED-2.16，CO5300 480×480 AMOLED、QMI8658、CST92xx、AXP2101、16 MB Flash、8 MB OPI PSRAM。固件直接通过 Wi-Fi 读取 Magpie；日常无需运行网页预览或 USB 桥接。
 
@@ -29,7 +29,9 @@ API Key 和 Wi-Fi 密码保存在设备 NVS，不通过配置接口回显；API 
 
 「02 / 页面与液体」可分别选择液体主题色和第一页图标，默认自动跟随供应商，支持识别 `remote-magpie/claude` 等远程供应商名称。也可独立指定 Codex 黑白、Claude 橙色、Gemini 蓝色主题及对应图标；仅影响外观，账号与额度窗口仍按原选择读取。保存后立即生效，重启后保留。
 
-“显示真实账号”默认关闭。开启后第二页使用接口提供的账号名称；没有可靠账号数据时保留编号。会话兼容模式通过同一会话和请求 ID 匹配账号，核对供应商或最终模型，仅为已完成请求的最后一次尝试标注账号；兼容路由模型前缀与用量供应商不同的情况（如 `openai` 与 `codex`）。账号名称只缓存在内存中，切换设置会清空路由缓存并重新采集。
+Magpie v0.1.2783 及以后支持脱敏实时路由事件流：`GET /v1/magpie/route-events/snapshot` 获取当前活动和游标，`GET /v1/magpie/route-events?after=<cursor>` 接收逐条 SSE 事件；断流、游标过期或 reset 后重新获取快照。可使用普通只读网关密钥，实时路由不再依赖会话发现。新接口不提供真实账号或后台调用标记，因此这些设置仅对旧接口生效；接口不存在（HTTP 404）才回退旧版。
+
+在旧版 trace / 会话模式下，“显示真实账号”默认关闭。开启后第二页使用接口提供的账号名称；没有可靠账号数据时保留编号。会话兼容模式通过同一会话和请求 ID 匹配账号，核对供应商或最终模型，仅为已完成请求的最后一次尝试标注账号；兼容路由模型前缀与用量供应商不同的情况（如 `openai` 与 `codex`）。账号名称只缓存在内存中，切换设置会清空路由缓存并重新采集。
 
 ### 地址、API Key 和访问码从哪里获取
 
@@ -130,7 +132,13 @@ AXP2101 的 USB 插入、拔出和 PWR 按键事件统一处理：主循环每 5
 | 电池亮屏 | 30 秒 | 30 秒 | 30 秒 |
 | 电池熄屏 | 60 秒 | 60 秒 | 60 秒 |
 
-网络请求在独立任务串行执行，上游响应慢时实际间隔会延长。优先读取 trace；若接口返回 403，回退到会话模式。会话模式约每 10 秒从当日最近 100 条请求发现最多四个会话，读取每个会话最新路由。新会话可能在首次请求完成后才被发现；短请求可能跨过中间状态，因此动画频率不等于实际调用频率。
+路由列为事件消费或旧版轮询间隔，并非新连接的建立频率。网络任务串行执行，上游响应慢时实际间隔会延长。
+
+- `sse`：首选 [Magpie #3387](https://github.com/yetone/magpie/issues/3387) 合入的只读事件接口（v0.1.2783 起）。先读取快照，再使用游标打开持久的 SSE 连接，按顺序消费事件；不依赖最近请求表或会话 ID。服务端每 15 秒发送心跳；断流、超时、HTTP 409 或 `reset` 后重新取快照，初次连接及重连不播放历史动画。`dropped` 移除未完成路由，不显示为成功。
+- `trace`：仅 SSE 接口返回 HTTP 404 时回退；认证或连接故障不降级。旧版 trace 返回 403 时进入 `sessions`。
+- `sessions`：约每 10 秒从当日最近 100 条请求发现最多四个会话，读取每个会话最新路由。新会话可能在首次请求完成后才被发现；短请求可能跨过中间状态。
+
+配置页状态显示“实时脱敏事件流”即可确认 `routeMode: sse`。该模式无法按真实账号或后台调用标记过滤，因为上游不提供这些字段；设置会保留，旧版模式仍可使用。推荐普通只读网关密钥，例如 `magpie gateway-key add Screen --read-only`。
 
 ## 电源与绘制
 
@@ -155,6 +163,8 @@ c++ -std=c++17 firmware/test/wifi_diagnostics_test.cpp -o /tmp/magpie-wifi-test
 /tmp/magpie-wifi-test
 python3 firmware/test/quota_string_test.py
 python3 firmware/test/route_session_test.py
+c++ -std=c++17 -Ifirmware/src firmware/test/route_event_stream_test.cpp -o /tmp/magpie-sse-test
+/tmp/magpie-sse-test
 python3 firmware/test/charging_buttons_test.py
 c++ -std=c++17 firmware/test/liquid_test.cpp -o /tmp/magpie-liquid-test
 /tmp/magpie-liquid-test
@@ -168,7 +178,9 @@ c++ -std=c++17 firmware/test/route_flights_test.cpp -o /tmp/magpie-route-flights
 /tmp/magpie-route-flights-test
 ```
 
-Python 回归测试使用 C++17 编译器及 PlatformIO 已下载的 ArduinoJson，支持 `CXX` 和 `SDKROOT` 环境变量。覆盖水平校准配置校验与持久化、额度字符串生命周期、64 位请求 ID、路由事件、真实账号匹配、闲置清空、旋转和电源策略。
+Python 回归测试使用 C++17 编译器及 PlatformIO 已下载的 ArduinoJson，支持 `CXX` 和 `SDKROOT` 环境变量。覆盖水平校准配置校验与持久化、额度字符串生命周期、64 位请求 ID、旧版真实账号匹配、闲置清空、旋转和电源策略，以及 SSE 分帧、心跳和 reset、快照基线、连续短请求、重试、丢弃和重连。
+
+0.3.29 实机验证：通过 Wi-Fi OTA 从 0.3.28 更新成功，固件重启、三项采集均连接正常，路由模式从 `sessions` 切换为 `sse`，已有配置保持不变。
 
 `standalone_device_test.py` 是会修改设备配置的专用板上集成测试，只适用于尚未配置真实 API Key 的测试板。必须设置 `DEVICE_HOST`；认证使用 `DEVICE_KEY` 或本地 `.local/device-config.json` 中的配对密钥。测试结束会清除测试密钥，不用于日常已配置设备。
 

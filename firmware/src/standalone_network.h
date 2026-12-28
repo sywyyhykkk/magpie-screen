@@ -1,6 +1,7 @@
 #pragma once
 #include "standalone_data.h"
 #include <HTTPClient.h>
+#include "route_event_stream.h"
 struct PsramAllocator {
   void *allocate(size_t n) {
     return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -164,12 +165,86 @@ struct SessionPoller {
     result.code=200;result.error="";result.mode="sessions";return true;
   }
 };
+// The legacy data channels stay on their bounded request/response polling
+// schedule. The HTTP/1.0 event connection remains open between route polls,
+// so brief requests are captured without blocking quota and usage requests.
+struct RouteFeed {
+  WiFiClient client;
+  HTTPClient http;
+  RouteEventStream parser;
+  bool opened=false;
+  uint32_t lastFrame=0, generation=0;
+  String cursor;
+  void close() {
+    http.end();client.stop();opened=false;cursor="";parser.clearRecord();
+  }
+  bool fail(PollResult &r, const String &error) {
+    r.body.clear();r.error=error;close();return false;
+  }
+  bool read(const PollJob &job, PollResult &r) {
+    r.mode="sse";
+    bool snapshot=!opened;
+    if(snapshot) {
+      StaticJsonDocument<768> filter;filter["cursor"]=true;filter["active"]=true;
+      auto row=filter["routes"].createNestedObject();
+      for(const char *k:{"id","agent","provider","model","attempt","phase","status","failed","ttft_ms"})row[k]=true;
+      if(!fetchMagpie(job,"/v1/magpie/route-events/snapshot",r.body,filter,r.code,r.error))return fail(r,r.error);
+      cursor=String(r.body["cursor"] | "");
+      if(cursor.isEmpty() || cursor.length()>128 || !r.body["routes"].is<JsonArray>() || !r.body["active"].is<int>())return fail(r,"Unexpected route snapshot");
+      http.useHTTP10(true);http.setConnectTimeout(3000);http.setTimeout(5000);
+      http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+      if(!http.begin(client,job.url+"/v1/magpie/route-events?after="+urlEncode(cursor)))return fail(r,"Route stream connection failed");
+      http.addHeader("Authorization","Bearer "+job.key);
+      http.addHeader("Accept","text/event-stream");
+      const char *keys[]={"Content-Type","Transfer-Encoding"};http.collectHeaders(keys,2);
+      r.code=http.GET();
+      if(r.code!=200)return fail(r,"Route stream HTTP "+String(r.code));
+      if(!http.header("Content-Type").startsWith("text/event-stream") || http.header("Transfer-Encoding").length())return fail(r,"Unexpected route stream encoding");
+      opened=true;lastFrame=millis();generation++;
+    }
+    r.body["snapshot"]=snapshot;r.body["generation"]=generation;
+    auto events=r.body.createNestedArray("events");
+    // Bound each invocation, keeping remaining bytes in the socket for the
+    // next route poll. A retry takes a new baseline rather than replaying.
+    auto &stream=http.getStream();
+    for(size_t n=0;n<32768 && events.size()<64 && stream.available();n++) {
+      int c=stream.read();if(c<0)break;
+      bool ready=false;
+      if(!parser.feed(char(c),ready))return fail(r,"Route event exceeds limit");
+      if(!ready)continue;
+      lastFrame=millis();
+      if(parser.event=="reset")return fail(r,"Route snapshot required");
+      if(parser.event=="route") {
+        StaticJsonDocument<4096> packet;
+        auto error=deserializeJson(packet,parser.data.c_str(),DeserializationOption::NestingLimit(8));
+        const char *next=packet["cursor"] | "";
+        if(error || parser.id.empty() || parser.id!=next || !packet["route"].is<JsonObject>() || !packet["kind"].is<const char*>())return fail(r,"Malformed route event");
+        if(cursor!=next) {
+          if(!events.add(packet.as<JsonObjectConst>()))return fail(r,"Route event buffer full");
+          cursor=next;
+        }
+      }
+      parser.clearRecord();
+    }
+    if(!client.connected() && !stream.available())return fail(r,"Route stream disconnected");
+    if(millis()-lastFrame>35000)return fail(r,"Route stream heartbeat timeout");
+    if(r.body.overflowed())return fail(r,"Route event buffer full");
+    r.code=200;r.error="";return true;
+  }
+};
 inline void networkTask(void *) {
-  bool sessionMode=false;uint32_t revision=0;SessionPoller sessions;
+  bool sessionMode=false,legacyMode=false;uint32_t revision=0;SessionPoller sessions;RouteFeed feed;
   for(;;) {
     PollJob *job;xQueueReceive(pollJobs,&job,portMAX_DELAY);
     auto *r=new PollResult;r->channel=job->channel;r->revision=job->revision;
-    if(revision!=job->revision) {revision=job->revision;sessionMode=false;sessions=SessionPoller();}
+    if(revision!=job->revision) {revision=job->revision;sessionMode=false;legacyMode=false;sessions=SessionPoller();feed.close();}
+    if(job->channel==2 && !legacyMode) {
+      feed.read(*job,*r);
+      // Only a missing API warrants the old protocol; authorization and
+      // transport failures must not silently downgrade to broader trace data.
+      if(r->code==404) {legacyMode=true;r->mode="";}
+      else {delete job;xQueueSend(pollResults,&r,portMAX_DELAY);continue;}
+    }
     if(job->channel==2 && sessionMode)sessions.read(*job,*r);
     else {
       StaticJsonDocument<4096> filter;makeFilter(job->channel,filter,job->showIdentity);

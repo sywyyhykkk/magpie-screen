@@ -60,7 +60,7 @@ bool fetchMagpie(const PollJob &,const String &path,JsonDocument &body,JsonDocum
   auto e=deserializeJson(body,raw,DeserializationOption::Filter(filter));assert(!e);
   code=200;error="";return true;
 }
-''' + network[network.index('struct SessionPoller {'):network.index('inline void networkTask')] + r'''
+''' + network[network.index('struct SessionPoller {'):network.index('// The legacy data channels')] + r'''
 struct DeviceConfig {bool background=false,showIdentity=false;};
 struct Adapter {DynamicJsonDocument routes{98304};bool baseline[3]={};uint32_t pid=0,seq=0,routeActivityAt=0;
 ''' + data[data.index('  bool trace('):data.rindex('\n};')] + r'''
@@ -160,6 +160,21 @@ int main(){
   }
   concurrent.trace(batch.as<JsonObjectConst>(),cfg,concurrentOut.as<JsonObject>());
   assert(concurrentOut["route"]["events"].size()==0); // No replay on repeat polls.
+  // The new redacted protocol is a snapshot followed by individual ordered
+  // changes, including multiple transitions for a single short request.
+  Adapter feed;DynamicJsonDocument feedOut(24576),p(16384);
+  auto baselinePacket=[&](int generation){p.clear();p["snapshot"]=true;p["generation"]=generation;p.createNestedArray("routes");p.createNestedArray("events");};
+  auto event=[&](const char *id,const char *phase,int attempt,const char *provider,const char *model,bool failed=false){
+    auto e=p["events"].as<JsonArray>().createNestedObject();e["cursor"]=std::string("epoch:")+std::to_string(p["events"].size());auto r=e.createNestedObject("route");r["id"]=id;r["agent"]="codex";r["phase"]=phase;r["attempt"]=attempt;r["provider"]=provider;r["model"]=model;r["failed"]=failed;
+  };
+  baselinePacket(1);auto active=p["routes"].as<JsonArray>().createNestedObject();active["id"]="abc";active["phase"]="attempt";active["attempt"]=1;active["provider"]="codex";active["model"]="gpt-test";
+  assert(!feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>()));assert(feedOut["route"]["events"].size()==0);assert(feedOut["route"]["state"]=="pending");
+  p["snapshot"]=false;p["routes"].as<JsonArray>().clear();event("abc","dropped",1,"codex","gpt-test");
+  assert(feed.routeFeed(p.as<JsonObjectConst>(),feedOut.as<JsonObject>()));assert(feedOut["route"]["state"]=="empty");
+  p["events"].as<JsonArray>().clear();event("def","started",0,"","");event("def","attempt",1,"claude","m1");event("def","attempt_done",1,"claude","m1",true);event("def","attempt",2,"codex","m2");event("def","responding",2,"codex","m2");event("def","done",2,"codex","m2");
+  assert(feed.routeFeed(p.as<JsonObjectConst>(),feedOut.as<JsonObject>()));assert(feedOut["route"]["events"].size()==6);assert(feedOut["route"]["targets"].size()==2);assert(feedOut["route"]["state"]=="success");
+  p["events"].as<JsonArray>().clear();assert(!feed.routeFeed(p.as<JsonObjectConst>(),feedOut.as<JsonObject>()));assert(feedOut["route"]["events"].size()==0);
+  baselinePacket(2);assert(!feed.routeFeed(p.as<JsonObjectConst>(),feedOut.as<JsonObject>()));assert(feedOut["route"]["targets"].size()==0);
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
@@ -168,4 +183,4 @@ with tempfile.TemporaryDirectory() as tmp:
     if os.environ.get('SDKROOT'):command+=['-isysroot',os.environ['SDKROOT']]
     command += [str(path/'test.cpp'),'-I'+str(root/'firmware/src'),'-I'+str(root/'firmware/.pio/libdeps/liquid/ArduinoJson/src'),'-o',str(path/'test')]
     subprocess.run(command,check=True);subprocess.run([str(path/'test')],check=True)
-print('PASS: 64-bit session discovery, baseline/new events, route sorting and bounded eviction')
+print('PASS: 64-bit session discovery, route sorting and bounded eviction, SSE baseline/drop/fallback/short request/reconnect')

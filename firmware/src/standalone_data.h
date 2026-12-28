@@ -298,12 +298,19 @@ struct DataAdapter {
       if(jsonText(old)!=jsonText(nr)) routeActivityAt=millis();
       routes[id].set(nr);
     }
+    projectRoute(result);
+    clearIdleRoute(out,millis());
+    routes.garbageCollect();
+    baseline[2] = true;
+    return changed;
+  }
+  void projectRoute(JsonObject result) {
     std::vector<JsonObject> ordered;
     for (JsonPair p : routes.as<JsonObject>())
       ordered.push_back(p.value().as<JsonObject>());
     std::sort(ordered.begin(), ordered.end(), [](JsonObject a, JsonObject b) {
       bool ad = a["done"] | false, bd = b["done"] | false;
-      return ad != bd ? !ad : a["id"].as<uint64_t>() > b["id"].as<uint64_t>();
+      return ad != bd ? !ad : (a["ordinal"] | a["id"].as<uint64_t>()) > (b["ordinal"] | b["id"].as<uint64_t>());
     });
     result["state"] = ordered.empty()                ? "empty"
                       : ordered[0]["done"] != true   ? "pending"
@@ -322,9 +329,80 @@ struct DataAdapter {
         keys.push_back(k);
         targets.add(t);
       }
-    clearIdleRoute(out,millis());
-    routes.garbageCollect();
-    baseline[2] = true;
+  }
+  bool routeFeed(JsonObjectConst packet, JsonObject out) {
+    const bool snapshot=packet["snapshot"] | false;
+    uint32_t nextPid=packet["generation"] | 0u;
+    if(snapshot || nextPid!=pid || !baseline[2]) {
+      routes.clear();routes.to<JsonObject>();pid=nextPid;seq=0;
+    }
+    auto result=out.createNestedObject("route");
+    auto events=result.createNestedArray("events");
+    bool changed=false;
+    auto apply=[&](JsonObjectConst r, const String &eventId, bool silent) {
+      String id=r["id"] | "", phase=r["phase"] | "";
+      if(id.isEmpty() || id.length()>32 || phase.isEmpty())return;
+      if(phase=="dropped") {
+        if(routes.containsKey(id)) {routes.remove(id);if(!silent)changed=true;}
+        return;
+      }
+      auto previous=routes[id].as<JsonObject>();
+      bool existed=!previous.isNull();
+      if(!existed && routes.size()>=96) {
+        // Prefer evicting a completed route; don't replace an active route
+        // with an unrelated new one just to make room for an animation.
+        String oldest;uint32_t ordinal=UINT32_MAX;
+        for(JsonPair candidate:routes.as<JsonObject>()) {
+          auto v=candidate.value();uint32_t n=v["ordinal"]|0u;
+          if(v["done"]==true && n<ordinal){ordinal=n;oldest=candidate.key().c_str();}
+        }
+        if(oldest.isEmpty())return;
+        routes.remove(oldest);
+      }
+      String before=jsonText(previous);
+      auto push=[&](const char *kind,const char *suffix,const String &target,bool failed=false) {
+        if(silent || events.size()>=route_flights::capacity)return;
+        auto e=events.createNestedObject();
+        e["key"]=String(pid)+":"+id+":"+eventId+":"+suffix;
+        e["kind"]=kind;e["target"]=target;e["failed"]=failed;
+      };
+      auto row=existed?previous:routes.createNestedObject(id);
+      if(!existed) {
+        row["id"]=id;row["ordinal"]=++seq;row.createNestedArray("targets");
+        push("request","request","");
+      }
+      row["agent"]=String(r["agent"] | "codex");
+      bool done=phase=="done", wasDone=row["done"]|false, failed=r["failed"]|false;
+      row["done"]=done;row["status"]=r["status"]|0;row["failed"]=failed;
+      int attempt=r["attempt"]|0;
+      if(attempt>0 && attempt<=8) {
+        auto targets=row["targets"].as<JsonArray>();
+        JsonObject target;
+        for(JsonObject existing:targets) if((existing["attempt"]|0)==attempt){target=existing;break;}
+        bool newAttempt=target.isNull();
+        String provider=r["provider"]|"unknown", model=r["model"]|"";
+        if(newAttempt) {
+          target=targets.createNestedObject();target["attempt"]=attempt;
+          // Keep the first observed destination key stable through a served
+          // model rename, while the displayed model is still updated.
+          target["key"]=provider+"/"+model;
+          push("attempt","attempt",String(target["key"]|""));
+        }
+        target["provider"]=provider;target["model"]=model;
+        bool response=phase=="responding" || phase=="attempt_done" || done || (r["ttft_ms"]|0)>0;
+        bool finished=phase=="attempt_done" || done;
+        if(response && target["response"]!=true)
+          push("response","response",String(target["key"]|""),failed);
+        target["response"]=response;target["done"]=finished;target["failed"]=failed;
+      }
+      if(done && !wasDone)push("result","result","",failed);
+      if(before!=jsonText(row)) {routeActivityAt=millis();if(!silent)changed=true;}
+    };
+    if(snapshot) for(JsonObjectConst r:packet["routes"].as<JsonArrayConst>())apply(r,"snapshot",true);
+    for(JsonObjectConst e:packet["events"].as<JsonArrayConst>())
+      apply(e["route"].as<JsonObjectConst>(),String(e["cursor"]|""),false);
+    projectRoute(result);
+    clearIdleRoute(out,millis());routes.garbageCollect();baseline[2]=true;
     return changed;
   }
   bool clearIdleRoute(JsonObject out,uint32_t now) {

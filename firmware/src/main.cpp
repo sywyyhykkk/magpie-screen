@@ -24,7 +24,7 @@
 constexpr int W = 480, H = 24;
 // Leave 5px of headroom at full quota; keep the physics and volume solver intact.
 constexpr float kLiquidMaxFill = (480.f - 5) / 480;
-constexpr char VERSION[] = "0.3.28";
+constexpr char VERSION[] = "0.3.29";
 Arduino_ESP32QSPI bus(12, 38, 4, 5, 6, 7, false);
 Arduino_CO5300 display(&bus, 39, 0, false, 480, 480, 0, 0, 0, 0);
 class StripCanvas : public Arduino_Canvas {
@@ -1403,8 +1403,10 @@ void networkIO() {
           }
         } else if (i == 1)
           changed = adapter.usage(r->body.as<JsonObjectConst>(), root);
-        else
-          changed = adapter.trace(r->body.as<JsonObjectConst>(), config, root);
+        else {
+          if(r->mode=="sse" && r->body["snapshot"]==true)flights.clear();
+          changed = r->mode=="sse" ? adapter.routeFeed(r->body.as<JsonObjectConst>(), root) : adapter.trace(r->body.as<JsonObjectConst>(), config, root);
+        }
         if (changed && power::dataWakes(config.power, usbPower))
           userActivity();
         else if (changed && !screenOff && !chargingMode.active)
@@ -1451,6 +1453,7 @@ void networkIO() {
       MDNS.begin("magpie-screen");
       MDNS.addService("http", "tcp", 80);
     }
+    ++configRevision;
     adapter.reset();
     for (auto &t : due)
       t = 0;
