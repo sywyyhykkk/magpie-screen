@@ -94,7 +94,7 @@ struct IdentityJob {
   PollJob connection;
   uint32_t generation;
   route_identity::Key key;
-  String account;
+  route_identity::Match result;
   int code=0;
 };
 QueueHandle_t identityJobs=nullptr, identityResults=nullptr;
@@ -105,17 +105,13 @@ inline void identityTask(void *) {
     char id[24];
     snprintf(id,sizeof(id),"%llu",static_cast<unsigned long long>(job->key.id));
     StaticJsonDocument<768> filter;
-    filter["total"]=true;
-    auto fields=filter["rows"].createNestedObject();
-    for (const char *field:{"route_id","t","agent","provider","model","served",
-                            "status","tries","handed_on","providerAccount"})
-      fields[field]=true;
+    route_identity::usageFilter(filter,job->connection.showIdentity);
     NetworkDocument page(24576);
     String error;
     // The rolling period covers calls that finish across local midnight.
     String path=String("/v1/magpie/usage/requests?period=7d&limit=10&route=")+id;
     if (fetchMagpie(job->connection,path,page,filter,job->code,error) && !page.overflowed())
-      job->account=route_identity::match(job->key,page.as<JsonObjectConst>());
+      job->result=route_identity::match(job->key,page.as<JsonObjectConst>(),job->connection.showIdentity);
     xQueueSend(identityResults,&job,portMAX_DELAY);
   }
 }

@@ -326,12 +326,20 @@ struct DataAdapter {
                       : ordered[0]["failed"] == true ? "failure"
                                                      : "success";
     auto sources = result.createNestedArray("sources");
-    // The footer follows the newest pending request, then the newest completed one.
     if (!ordered.empty()) {
-      auto focus = ordered.front();
-      sources.add(String(focus["agent"] | "codex"));
-      for (const char *key : {"startedAt", "ttft_ms", "ms", "attempt"})
-        if (!focus[key].isNull()) result[key] = focus[key];
+      sources.add(String(ordered.front()["agent"] | "codex"));
+      // Keep the live card order independent of completion order. Take all
+      // footer values from one result, including after filtering a helper.
+      JsonObject metrics;
+      for (auto row : ordered) {
+        if (row["done"]!=true || !(row["ms"] | 0u)) continue;
+        if (metrics.isNull() || (row["finishedOrder"] | 0u) > (metrics["finishedOrder"] | 0u))
+          metrics=row;
+      }
+      // Before the first result the gateway can already report TTFT and tries.
+      if (metrics.isNull()) metrics=ordered.front();
+      for (const char *key : {"ttft_ms", "ms", "attempt"})
+        if (!metrics[key].isNull()) result[key] = metrics[key];
     }
     auto targets = result.createNestedArray("targets");
     std::vector<String> keys;
@@ -350,15 +358,15 @@ struct DataAdapter {
       }
     }
   }
-  bool routeFeed(JsonObjectConst packet, JsonObject out, bool showIdentity=false) {
+  bool routeFeed(JsonObjectConst packet, JsonObject out, bool showIdentity=false,
+                 bool includeBackground=true) {
     const bool snapshot=packet["snapshot"] | false;
     uint32_t nextPid=packet["generation"] | 0u;
-    if (!showIdentity || snapshot || nextPid!=pid || !baseline[2]) identities.clear();
+    if ((!showIdentity && includeBackground) || snapshot || nextPid!=pid || !baseline[2]) identities.clear();
     if(snapshot || nextPid!=pid || !baseline[2]) {
       routes.clear();routes.to<JsonObject>();pid=nextPid;seq=0;
     }
     auto result=out.createNestedObject("route");
-    result["sse"]=true;
     auto events=result.createNestedArray("events");
     bool changed=false;
     auto apply=[&](JsonObjectConst r, const String &eventId, bool silent) {
@@ -391,7 +399,6 @@ struct DataAdapter {
       auto row=existed?previous:routes.createNestedObject(id);
       if(!existed) {
         row["id"]=id;row["ordinal"]=++seq;row.createNestedArray("targets");
-        if (!silent && phase=="started") row["startedAt"]=millis();
         push("request","request","");
       }
       row["agent"]=String(r["agent"] | "codex");
@@ -402,7 +409,10 @@ struct DataAdapter {
       row["attempt"]=attempt;
       if ((r["ttft_ms"] | 0u)>0) row["ttft_ms"]=r["ttft_ms"];
       // Before "done", ms describes one attempt, not the entire request.
-      if (done && (r["ms"] | 0u)>0) row["ms"]=r["ms"];
+      if (done && (r["ms"] | 0u)>0) {
+        if (row["ms"].isNull()) row["finishedOrder"]=++seq;
+        row["ms"]=r["ms"];
+      }
       if(attempt>0 && attempt<=8) {
         auto targets=row["targets"].as<JsonArray>();
         JsonObject target;
@@ -417,9 +427,9 @@ struct DataAdapter {
           push("attempt","attempt",String(target["key"]|""));
         }
         target["provider"]=provider;target["model"]=model;
-        if (done && showIdentity && !silent && !wasDone) {
-          identities.completed(r,millis());
-          target["completedId"]=id;
+        if (done && (showIdentity || !includeBackground) && !silent && !wasDone) {
+          identities.completed(r,millis(),!includeBackground);
+          if (showIdentity) target["completedId"]=id;
         }
         bool response=phase=="responding" || phase=="attempt_done" || done || (r["ttft_ms"]|0)>0;
         bool finished=phase=="attempt_done" || done;
@@ -436,6 +446,24 @@ struct DataAdapter {
     projectRoute(result);
     clearIdleRoute(out,millis());routes.garbageCollect();baseline[2]=true;
     return changed;
+  }
+  // Rebuild the projection without emitting any new events. Removing a whole
+  // request also removes all its retries, but leaves same-model peers intact.
+  template <class Flights>
+  bool applyUsage(const route_identity::Key &key, const route_identity::Match &result,
+                  const DeviceConfig &cfg, JsonObject out, Flights &flights) {
+    if (!baseline[2] || !result.matched || routes[key.routeId]["done"]!=true ||
+        !identities.resolve(key,result,!cfg.background,cfg.showIdentity)) return false;
+    if (!cfg.background && result.background) {
+      const String request=String(pid)+":"+key.routeId;
+      flights.erase(std::remove_if(flights.begin(),flights.end(),
+                    [&](const typename Flights::value_type &f){return f.request==request;}),flights.end());
+      routes.remove(key.routeId);
+      auto route=out.createNestedObject("route");
+      projectRoute(route);
+      routes.garbageCollect();
+    }
+    return true;
   }
   bool clearIdleRoute(JsonObject out,uint32_t now) {
     if(uint32_t(now-routeActivityAt)<10000) return false;

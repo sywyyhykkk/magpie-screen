@@ -25,7 +25,7 @@
 constexpr int W = 480, H = 24;
 // Leave 5px of headroom at full quota; keep the physics and volume solver intact.
 constexpr float kLiquidMaxFill = (480.f - 5) / 480;
-constexpr char VERSION[] = "0.3.32";
+constexpr char VERSION[] = "0.3.35";
 Arduino_ESP32QSPI bus(12, 38, 4, 5, 6, 7, false);
 Arduino_CO5300 display(&bus, 39, 0, false, 480, 480, 0, 0, 0, 0);
 class StripCanvas : public Arduino_Canvas {
@@ -179,7 +179,7 @@ bool channelOK[3] = {};
 String channelError[3], quotaNotice, routeMode;
 bool identityBusy=false;
 int identityHttp=0;
-uint32_t identityMatches=0;
+uint32_t identityMatches=0, backgroundFiltered=0;
 uint32_t pollInterval = 10000, totalFrames = 0;
 int pollCursor = 0;
 void userActivity(bool chargingInteraction = false);
@@ -491,8 +491,9 @@ void status(JsonObject s) {
   // Never put the actual account in serial diagnostics or /api/status.
   s["identityHttp"] = identityHttp;
   s["identityMatches"] = identityMatches;
-  s["identityReady"] = config.showIdentity && !adapter.identities.entries.empty() &&
-                       adapter.identities.entries.back().account.length()>0;
+  s["backgroundFiltered"] = backgroundFiltered;
+  auto *latest=adapter.identities.latest();
+  s["identityReady"] = config.showIdentity && latest && latest->account.length()>0;
   s["routeTargets"] = data["route"]["targets"].size();
   s["paired"] = key.length() > 0;
   s["imu"] = imuOK;
@@ -1171,12 +1172,6 @@ void loop() {
   float contentAngle=orientation.sample(millis());
   const bool routing = !chargingMode.active && !setupMode && screen == 2;
   bool flying = routing && !flights.empty();
-  static uint32_t lastTimerPaint = 0;
-  if (routing && channelOK[2] && data["route"]["state"]=="pending" &&
-      !data["route"]["startedAt"].isNull() && millis()-lastTimerPaint>=100) {
-    lastTimerPaint=millis();
-    dirty=true;
-  }
   if (!dirty && !turning && !orientation.wasActive && !(screen == 1 && !setupMode && !chargingMode.active && known && moving) &&
       !flying)
     return;
@@ -1313,32 +1308,37 @@ void identityIO(bool online) {
   if (revision!=configRevision) {
     revision=configRevision;
     identityHttp=0;
-    identityMatches=0;
+    identityMatches=backgroundFiltered=0;
     lastRead=0;
   }
+  const bool needUsage=config.showIdentity || !config.background;
   IdentityJob *job=nullptr;
   if (xQueueReceive(identityResults,&job,0)==pdTRUE) {
     identityBusy=false;
-    if (config.showIdentity && job->connection.revision==configRevision &&
+    if (needUsage && job->connection.revision==configRevision &&
         job->generation==adapter.pid && routeMode=="sse" && channelOK[2]) {
       identityHttp=job->code;
-      if (adapter.identities.resolve(job->key,job->account)) {
-        if (job->account.length()) ++identityMatches;
+      if (adapter.applyUsage(job->key,job->result,config,data.as<JsonObject>(),flights)) {
+        if (!config.background && job->result.background) {
+          ++backgroundFiltered;
+          data.garbageCollect();
+        } else if (job->result.account.length()) ++identityMatches;
         if (screen==2 && !screenOff) dirty=true;
       }
     }
     delete job;
   }
-  if (!online || identityBusy || !config.showIdentity || routeMode!="sse" ||
+  if (!online || identityBusy || !needUsage || routeMode!="sse" ||
       !channelOK[2] || screen!=2 || screenOff || setupMode || chargingMode.active ||
       otaActive || wifiPending || wifiScanning || wifiScanPending) return;
   const uint32_t now=millis();
-  const uint32_t gap=(identityHttp==401 || identityHttp==403 || identityHttp==429) ? 60000 : 1000;
+  const uint32_t gap=(identityHttp==401 || identityHttp==403 || identityHttp==429) ? 60000 :
+                       config.background ? 1000 : 500;
   if (lastRead && now-lastRead<gap) return;
   auto *entry=adapter.identities.next(now);
   if (!entry) return;
   job=new IdentityJob;
-  job->connection={config.url,config.apiKey,2,configRevision,0,false,true};
+  job->connection={config.url,config.apiKey,2,configRevision,0,config.background,config.showIdentity};
   job->generation=adapter.pid;
   job->key=entry->key;
   if (xQueueSend(identityJobs,&job,0)!=pdTRUE) { delete job; return; }
@@ -1459,7 +1459,7 @@ void networkIO() {
           changed = adapter.usage(r->body.as<JsonObjectConst>(), root);
         else {
           if(r->mode=="sse" && r->body["snapshot"]==true)flights.clear();
-          changed = r->mode=="sse" ? adapter.routeFeed(r->body.as<JsonObjectConst>(), root, config.showIdentity) : adapter.trace(r->body.as<JsonObjectConst>(), config, root);
+          changed = r->mode=="sse" ? adapter.routeFeed(r->body.as<JsonObjectConst>(), root, config.showIdentity, config.background) : adapter.trace(r->body.as<JsonObjectConst>(), config, root);
         }
         if (changed && power::dataWakes(config.power, usbPower))
           userActivity();

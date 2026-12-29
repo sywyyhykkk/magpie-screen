@@ -24,7 +24,7 @@ inline uint64_t decode(const char *id) {
 
 struct Key {
   uint64_t id=0;
-  String time, agent, provider, model;
+  String routeId, time, agent, provider, model;
   int status=0, attempt=0;
 };
 
@@ -36,29 +36,49 @@ inline bool sameProvider(const char *a, const char *b) {
   return brand!=appearance::Brand::Unknown && brand==appearance::brand(b);
 }
 
-inline String match(const Key &key, JsonObjectConst page) {
+inline void usageFilter(JsonDocument &filter, bool showIdentity) {
+  filter["total"]=true;
+  auto fields=filter["rows"].createNestedObject();
+  for (const char *field:{"route_id","t","agent","provider","model","served",
+                          "status","tries","handed_on","kind"})
+    fields[field]=true;
+  if (showIdentity) fields["providerAccount"]=true;
+}
+
+struct Match {
+  bool matched=false, background=false;
+  String account;
+};
+
+inline Match match(const Key &key, JsonObjectConst page, bool showIdentity) {
   JsonObjectConst finalRow;
   auto rows=page["rows"].as<JsonArrayConst>();
-  if (!key.id || rows.isNull() || (page["total"] | rows.size())>rows.size()) return "";
+  if (!key.id || rows.isNull() || (page["total"] | rows.size())>rows.size()) return {};
   for (JsonObjectConst row:rows) {
     if (!row["route_id"].is<uint64_t>() || row["route_id"].as<uint64_t>()!=key.id ||
         row["handed_on"]==true) continue;
     // Multiple candidate outcomes, even with the same model, are ambiguous.
-    if (!finalRow.isNull()) return "";
+    if (!finalRow.isNull()) return {};
     finalRow=row;
   }
   if (finalRow.isNull() || key.time!=(finalRow["t"]|"") ||
       key.agent!=(finalRow["agent"]|"") || key.status!=(finalRow["status"]|0) ||
       key.attempt!=(finalRow["tries"]|1) ||
-      !sameProvider(key.provider.c_str(),finalRow["provider"]|"")) return "";
+      !sameProvider(key.provider.c_str(),finalRow["provider"]|"")) return {};
   const char *model=finalRow["served"]|"";
   if (!*model) model=finalRow["model"]|"";
-  if (!*model || key.model!=model) return "";
+  if (!*model || key.model!=model) return {};
+  Match result;
+  result.matched=true;
+  // Only the usage row's kind describes a helper call. SSE kind is an event.
+  result.background=strlen(finalRow["kind"]|"")>0;
+  if (!showIdentity || key.status<200 || key.status>=300) return result;
   const char *account=finalRow["providerAccount"]|"";
-  if (!*account || strlen(account)>160) return "";
+  if (!*account || strlen(account)>160) return result;
   for (const char *p=account; *p; ++p)
-    if ((unsigned char)*p<32 || *p==127) return "";
-  return String(account);
+    if ((unsigned char)*p<32 || *p==127) return result;
+  result.account=account;
+  return result;
 }
 
 struct Entry {
@@ -66,48 +86,65 @@ struct Entry {
   String account;
   uint32_t recorded=0, checked=0;
   unsigned reads=0;
+  bool resolved=false, success=false;
 };
 
-// One recent completion per visible destination, independent of the active
-// row. A new request for the same model must never inherit an old identity.
+// Filtering needs independent lookups even for two calls to the same model.
+// Limit pending work to a burst of 16 requests (64 animation legs).
 struct History {
   std::vector<Entry> entries;
   void clear() { entries.clear(); }
-  void completed(JsonObjectConst r, uint32_t now) {
-    if (r["phase"]!="done" || r["failed"]==true || (r["attempt"]|0)<1) return;
+  void completed(JsonObjectConst r, uint32_t now, bool filterBackground=false) {
+    if (r["phase"]!="done" || (r["attempt"]|0)<1) return;
     Key k;
-    k.id=decode(r["id"]|"");
+    k.routeId=r["id"]|""; k.id=decode(k.routeId.c_str());
     k.time=r["time"]|""; k.agent=r["agent"]|"";
     k.provider=r["provider"]|""; k.model=r["model"]|"";
     k.status=r["status"]|0; k.attempt=r["attempt"]|0;
     if (!k.id || !k.time.length() || k.time.length()>48 || !k.agent.length() ||
-        !k.provider.length() || !k.model.length() || k.status<200 || k.status>=300) return;
+        !k.provider.length() || !k.model.length() || k.status<=0) return;
+    const bool success=r["failed"]!=true && k.status>=200 && k.status<300;
+    if (!success && !filterBackground) return;
     for (auto it=entries.begin(); it!=entries.end(); ++it) {
       if (it->key.id==k.id && it->key.time==k.time) return;
-      if (it->key.provider==k.provider && it->key.model==k.model) {
+      if (!filterBackground && it->key.provider==k.provider && it->key.model==k.model) {
         entries.erase(it);
         break;
       }
     }
-    if (entries.size()==4) entries.erase(entries.begin());
+    if (entries.size()>=(filterBackground ? 16u : 4u)) entries.erase(entries.begin());
     entries.emplace_back();
     entries.back().key=k;
     entries.back().recorded=now;
+    entries.back().success=success;
   }
-  Entry *next(uint32_t now) {
+  const Entry *latest() const {
     for (auto i=entries.rbegin(); i!=entries.rend(); ++i)
-      if (!i->account.length() && i->reads<3 && now-i->recorded<10000 &&
-          (!i->reads || now-i->checked>=i->reads*1000u)) return &*i;
+      if (i->success) return &*i;
     return nullptr;
   }
-  bool resolve(const Key &key,const String &account) {
-    for (auto &entry:entries) {
-      if (entry.key.id==key.id && entry.key.time==key.time &&
-          entry.key.attempt==key.attempt && entry.key.model==key.model &&
-          entry.key.provider==key.provider) {
-        entry.account=account;
-        return true;
+  Entry *next(uint32_t now) {
+    Entry *retry=nullptr;
+    for (auto i=entries.rbegin(); i!=entries.rend(); ++i) {
+      if (i->resolved || i->reads>=3 || now-i->recorded>=10000) continue;
+      if (!i->reads) return &*i;
+      if (!retry && now-i->checked>=i->reads*1000u) retry=&*i;
+    }
+    return retry;
+  }
+  bool resolve(const Key &key, const Match &result, bool hide, bool showIdentity) {
+    if (!result.matched) return false;
+    for (auto it=entries.begin(); it!=entries.end(); ++it) {
+      if (it->key.id!=key.id || it->key.time!=key.time || it->resolved ||
+          it->key.attempt!=key.attempt || it->key.model!=key.model ||
+          it->key.provider!=key.provider) continue;
+      if (hide && result.background) {
+        entries.erase(it);
+      } else {
+        if (showIdentity && it->success) it->account=result.account;
+        it->resolved=!showIdentity || !it->success || it->account.length();
       }
+      return true;
     }
     return false;
   }

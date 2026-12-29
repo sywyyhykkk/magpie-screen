@@ -169,29 +169,6 @@ void draw(Arduino_Canvas &c, JsonObjectConst route, const Flights &flights,
   c.drawRoundRect(158,165,92,92,14,t.ink);
   badge(c,204,197,icon_magpie40,36,t.ink);
   centered(c,204,237,"magpie",uiFont18,t.ink);
-  // The latest confirmed completion may share a destination with an active
-  // request. Keep its model and account in a distinct, explicitly labelled area.
-  if (identity && count && route["sse"]==true) {
-    if (history.entries.empty()) {
-      uiText(c,22,316,"账号",routeFont,t.sub);
-      uiText(c,64,316,route["state"]=="pending"?"等待请求结束":"--",routeFont,t.ink);
-    } else {
-      const auto &last=history.entries.back();
-      uiText(c,22,288,"最近完成",routeFont,t.sub);
-      uiText(c,97,288,fit(last.key.model,148),routeFont,t.sub);
-      uiText(c,22,316,"账号",routeFont,t.sub);
-      const char *p=last.account.c_str();
-      int width=0;
-      while (*p) {
-        const char *start=p;
-        auto g=glyph(routeFont,nextCode(p));
-        width+=g?g->advance:routeFont.size;
-        if (width>182) {p=start;break;}
-      }
-      uiText(c,64,316,last.account.length()?last.account.substring(0,p-last.account.c_str()):String("--"),routeFont,t.ink);
-      if (*p) uiText(c,64,338,fit(p,182),routeFont,t.ink);
-    }
-  }
   for(int i=0;i<count;++i) {
     auto dest=targets[i].as<JsonObjectConst>();
     bool sending=false;
@@ -221,11 +198,8 @@ void draw(Arduino_Canvas &c, JsonObjectConst route, const Flights &flights,
     bird(c,point,age,back,f.failed,t);
   }
   uint32_t ttft=route["ttft_ms"]|0u, total=route["ms"]|0u;
-  String elapsedText=total ? seconds(total) : String("--");
-  if(connected && route["state"]=="pending" && !route["startedAt"].isNull())
-    elapsedText="~"+seconds(now-route["startedAt"].as<uint32_t>());
   metric(c,93,"首字耗时",ttft?seconds(ttft):String("--"),"秒",t);
-  metric(c,240,"请求耗时",elapsedText,"秒",t);
+  metric(c,240,"请求耗时",total?seconds(total):String("--"),"秒",t);
   metric(c,387,"尝试次数",route["attempt"].isNull()?String("--"):String(route["attempt"].as<int>()),"次",t);
 }
 } // namespace route_view

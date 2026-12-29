@@ -182,18 +182,18 @@ int main(){
   auto live=p["routes"].as<JsonArray>().createNestedObject();
   live["id"]="snap";live["phase"]="attempt";live["attempt"]=1;
   assert(!feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>()));
-  assert(feedOut["route"]["startedAt"].isNull());
+  assert(feedOut["route"]["ms"].isNull());
   baselinePacket(3);
   event("live","started",0,"","");
   event("live","attempt_done",1,"codex","m1",true);
   p["events"][1]["route"]["ttft_ms"]=444;p["events"][1]["route"]["ms"]=1200;
   assert(feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>()));
   assert(feedOut["route"]["ttft_ms"]==444 && feedOut["route"]["ms"].isNull());
-  auto start=clockMs; clockMs+=1500;
+  clockMs+=1500;
   p["snapshot"]=false;p["events"].as<JsonArray>().clear();
   event("live","attempt",2,"codex","m1");
   assert(feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>()));
-  assert(feedOut["route"]["startedAt"]==start);
+  assert(feedOut["route"]["ms"].isNull());
   assert(feedOut["route"]["attempt"]==2 && feedOut["route"]["ttft_ms"].isNull());
   assert(feedOut["route"]["targets"].size()==1 && feedOut["route"]["targets"][0]["done"]==false);
   p["events"].as<JsonArray>().clear();
@@ -217,7 +217,6 @@ int main(){
   auto fin=p["events"][1]["route"].as<JsonObject>();
   fin["time"]="2026-12-28T08:00:00Z";fin["status"]=200;
   feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),true);
-  assert(feedOut["route"]["sse"]==true);
   auto pending=feed.identities.next(clockMs);
   assert(pending && pending->key.id==1746789740750ULL);
   Key key=pending->key;
@@ -230,11 +229,11 @@ int main(){
     {"route_id":1746789740750,"t":"2026-12-28T08:00:00Z","agent":"codex",
      "provider":"codex","model":"requested","served":"final","status":200,
      "tries":2,"providerAccount":"right@example.test"}]})"));
-  auto matchPage=[&](){return match(key,page.as<JsonObjectConst>());};
-  assert(matchPage()=="right@example.test");
+  auto matchPage=[&](){return match(key,page.as<JsonObjectConst>(),true);};
+  assert(matchPage().account=="right@example.test");
   auto first=page["rows"][0].as<JsonObject>();
-  first["handed_on"]=false;assert(matchPage().isEmpty());first["handed_on"]=true;
-  page["total"]=3;assert(matchPage().isEmpty());page["total"]=2;
+  first["handed_on"]=false;assert(matchPage().account.isEmpty());first["handed_on"]=true;
+  page["total"]=3;assert(matchPage().account.isEmpty());page["total"]=2;
   auto last=page["rows"][1].as<JsonObject>();
   for(const char *field:{"route_id","agent","t","provider","served","status","tries","providerAccount"}) {
     DynamicJsonDocument saved(1024);saved.set(last);
@@ -243,10 +242,10 @@ int main(){
     if(!strcmp(field,"served"))last[field]="other";
     if(!strcmp(field,"provider"))last[field]="claude";
     if(!strcmp(field,"tries"))last[field]=1;
-    assert(matchPage().isEmpty());
+    assert(matchPage().account.isEmpty());
     last.set(saved.as<JsonObjectConst>());
   }
-  assert(feed.identities.resolve(key,matchPage()));
+  assert(feed.identities.resolve(key,matchPage(),false,true));
   assert(!feed.identities.next(clockMs+2000));
   auto visible=feedOut["route"]["targets"].as<JsonArrayConst>();
   assert(feed.identities.forTarget(visible[0]) && !feed.identities.forTarget(visible[1]));
@@ -263,13 +262,13 @@ int main(){
   p["events"][0]["route"]["time"]="2026-12-28T08:00:01Z";
   p["events"][0]["route"]["status"]=200;
   feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),true);
-  assert(!feed.identities.resolve(key,"late") && feed.identities.entries.size()==1);
+  assert(!feed.identities.resolve(key,matchPage(),false,true) && feed.identities.entries.size()==1);
   assert(feed.identities.entries.back().account.isEmpty());
   Key second=feed.identities.entries.back().key;
-  assert(feed.identities.resolve(second,"second"));
+  assert(feed.identities.resolve(second,Match{true,false,"second"},false,true));
   clockMs+=10000;
   assert(feed.clearIdleRoute(feedOut.as<JsonObject>(),clockMs));
-  assert(feed.identities.entries.empty() && !feed.identities.resolve(second,"late"));
+  assert(feed.identities.entries.empty() && !feed.identities.resolve(second,Match{true,false,"late"},false,true));
   baselinePacket(6);
   event("magpie34","done",1,"openai","final");
   p["events"][0]["route"]["time"]="2026-12-28T08:00:02Z";
@@ -281,6 +280,139 @@ int main(){
   baselinePacket(7);
   feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),true);
   assert(feed.identities.entries.empty());
+  // Exercise the worker's actual JSON filter. Even if the API sends an
+  // account, opt-out keeps it out of the parsed document and match.
+  auto lookup=[&](const Key &k, bool background, bool identity) {
+    DynamicJsonDocument raw(4096),filtered(4096);
+    auto r=raw.createNestedArray("rows").createNestedObject();
+    r["route_id"]=k.id;r["t"]=k.time;r["agent"]=k.agent;r["provider"]="codex";
+    r["model"]=k.model;r["status"]=k.status;r["tries"]=k.attempt;
+    if(background)r["kind"]="composer_predictions";
+    r["providerAccount"]="test@example.test";
+    StaticJsonDocument<768> filter;
+    usageFilter(filter,identity);
+    assert(!filter.overflowed());
+    auto json=jsonText(raw.as<JsonVariantConst>());
+    assert(!deserializeJson(filtered,json.c_str(),DeserializationOption::Filter(filter)));
+    assert(filtered["rows"][0].containsKey("providerAccount")==identity);
+    auto m=match(k,filtered.as<JsonObjectConst>(),identity);
+    assert(m.matched && m.background==background);
+    if(!identity || k.status>=300) assert(m.account.isEmpty());
+    return m;
+  };
+  struct Leg {String request;};
+  auto complete=[&](const char *id,int status,unsigned ms,int attempt=1) {
+    event(id,"done",attempt,"openai","same",status>=400);
+    auto r=p["events"][p["events"].size()-1]["route"].as<JsonObject>();
+    r["time"]="2026-12-28T09:00:00Z";r["status"]=status;r["ms"]=ms;
+  };
+  for (bool include:{false,true}) for(bool identity:{false,true}) {
+    cfg.background=include;cfg.showIdentity=identity;
+    baselinePacket(8);
+    event("abc","started",0,"","");
+    event("abc","attempt",1,"openai","same");
+    feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),identity,include);
+    assert(feedOut["route"]["events"].size()==2 && !feed.identities.next(clockMs));
+    p["snapshot"]=false;p["events"].as<JsonArray>().clear();
+    complete("abc",200,123);
+    feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),identity,include);
+    std::vector<Leg> legs={{"8:abc"},{"8:abcd"},{"7:abc"}};
+    if(!identity && include) {
+      assert(!feed.identities.next(clockMs));
+      assert(feedOut["route"]["targets"].size()==1);
+      continue;
+    }
+    auto k=feed.identities.next(clockMs)->key;
+    auto m=lookup(k,true,identity);
+    assert(!feed.applyUsage(k,Match{},cfg,feedOut.as<JsonObject>(),legs));
+    assert(feedOut["route"]["ms"]==123 && legs.size()==3);
+    assert(feed.applyUsage(k,m,cfg,feedOut.as<JsonObject>(),legs));
+    if(include) {
+      assert(feedOut["route"]["targets"].size()==1 && legs.size()==3);
+      assert(feed.identities.latest()->account=="test@example.test");
+    } else {
+      assert(feedOut["route"]["targets"].size()==0 && feedOut["route"]["state"]=="empty");
+      assert(feedOut["route"]["ms"].isNull() && !feed.identities.latest());
+      assert(legs.size()==2 && legs[0].request=="8:abcd" && legs[1].request=="7:abc");
+    }
+    assert(!feed.applyUsage(k,m,cfg,feedOut.as<JsonObject>(),legs));
+  }
+  // Two concurrent completions share the same destination. Removing the
+  // background retry must restore the foreground metrics and account.
+  cfg.background=false;cfg.showIdentity=true;
+  baselinePacket(9);
+  complete("fg",200,678);event("bg","attempt_done",1,"claude","other",true);
+  complete("bg",200,999,2);
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),true,false);
+  assert(feed.identities.entries.size()==2 && feedOut["route"]["ms"]==999);
+  std::vector<Leg> legs={{"9:bg"},{"9:fg"},{"9:bg"}};
+  Key fg=feed.identities.entries.front().key,bg=feed.identities.entries.back().key;
+  assert(feed.applyUsage(fg,lookup(fg,false,true),cfg,feedOut.as<JsonObject>(),legs));
+  assert(feed.applyUsage(bg,lookup(bg,true,true),cfg,feedOut.as<JsonObject>(),legs));
+  assert(legs.size()==1 && legs.front().request=="9:fg");
+  assert(feedOut["route"]["targets"].size()==1 && feedOut["route"]["ms"]==678);
+  assert(feedOut["route"]["events"].size()==0 && feedOut["route"]["attempt"]==1);
+  assert(feed.identities.forTarget(feedOut["route"]["targets"][0])->account=="test@example.test");
+  p["snapshot"]=false;p["events"].as<JsonArray>().clear();
+  complete("err",503,765);
+  event("live","attempt",1,"openai","same");
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),true,false);
+  Key err=feed.identities.next(clockMs)->key;
+  assert(feed.applyUsage(err,lookup(err,true,true),cfg,feedOut.as<JsonObject>(),legs));
+  assert(feedOut["route"]["state"]=="pending" && feedOut["route"]["targets"][0]["done"]==false);
+  assert(!feed.identities.forTarget(feedOut["route"]["targets"][0]));
+  assert(feed.identities.latest()->key.id==fg.id);
+  // Successful classification without an account must stop identity-off retries.
+  cfg.showIdentity=false;
+  baselinePacket(10);complete("abc",200,55);
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),false,false);
+  Key only=feed.identities.next(clockMs)->key;
+  assert(feed.applyUsage(only,lookup(only,false,false),cfg,feedOut.as<JsonObject>(),legs));
+  assert(!feed.identities.next(clockMs+1500) && feed.identities.latest()->account.isEmpty());
+  assert(feedOut["route"]["targets"].size()==1);
+  // A newer request can finish first. Keep that result visible during
+  // streaming and retries, then replace it when the older request finishes.
+  baselinePacket(11);
+  event("slow","attempt",1,"openai","same");
+  p["events"][0]["kind"]="request_started";
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>());
+  assert(feedOut["route"]["ms"].isNull());
+  p["snapshot"]=false;p["events"].as<JsonArray>().clear();
+  complete("fast",200,776);
+  p["events"][0]["route"]["ttft_ms"]=123;
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>());
+  assert(feedOut["route"]["state"]=="pending" && feedOut["route"]["ms"]==776);
+  assert(feedOut["route"]["targets"][0]["done"]==false);
+  clockMs+=1300;
+  p["events"].as<JsonArray>().clear();
+  event("slow","attempt_done",1,"openai","same",true);
+  p["events"][0]["route"]["ms"]=1370;
+  event("slow","responding",2,"openai","same");
+  p["events"][1]["route"]["ttft_ms"]=1034;
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>());
+  assert(feedOut["route"]["ms"]==776 && feedOut["route"]["ttft_ms"]==123);
+  assert(feedOut["route"]["attempt"]==1);
+  p["events"].as<JsonArray>().clear();complete("slow",200,4356,2);
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>());
+  assert(feedOut["route"]["ms"]==4356 && feedOut["route"]["ttft_ms"]==1034);
+  assert(feedOut["route"]["attempt"]==2);
+  // Background filtering must restore the last eligible result, even if
+  // a third request is still active and uses the same destination.
+  p["events"].as<JsonArray>().clear();event("live","attempt",1,"openai","same");
+  complete("bg",200,112);
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>(),false,false);
+  assert(feedOut["route"]["ms"]==112);
+  Key helper=feed.identities.next(clockMs)->key;
+  assert(feed.applyUsage(helper,lookup(helper,true,false),cfg,feedOut.as<JsonObject>(),legs));
+  assert(feedOut["route"]["state"]=="pending" && feedOut["route"]["ms"]==4356);
+  p["events"].as<JsonArray>().clear();event("live","done",1,"openai","same");
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>());
+  assert(feedOut["route"]["ms"]==4356);
+  clockMs+=10000;assert(feed.clearIdleRoute(feedOut.as<JsonObject>(),clockMs));
+  assert(feedOut["route"]["ms"].isNull());
+  baselinePacket(12);event("late","responding",1,"openai","same");
+  feed.routeFeed(p.as<JsonObjectConst>(),feedOut.to<JsonObject>());
+  assert(feedOut["route"]["ms"].isNull());
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
@@ -289,4 +421,4 @@ with tempfile.TemporaryDirectory() as tmp:
     if os.environ.get('SDKROOT'):command+=['-isysroot',os.environ['SDKROOT']]
     command += [str(path/'test.cpp'),'-I'+str(root/'firmware/src'),'-I'+str(root/'firmware/.pio/libdeps/liquid/ArduinoJson/src'),'-o',str(path/'test')]
     subprocess.run(command,check=True);subprocess.run([str(path/'test')],check=True)
-print('PASS: 64-bit session discovery, route sorting and bounded eviction, SSE events and identity joins, retries, stale replies, idle and reconnect')
+print('PASS: 64-bit session discovery, route sorting and bounded eviction, SSE events, account and background filtering, completed timings, retries, stale replies, idle and reconnect')

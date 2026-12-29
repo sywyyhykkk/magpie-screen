@@ -23,7 +23,7 @@ def raster(svg, size):
 
 
 font = ImageFont.truetype('/System/Library/Fonts/STHeiti Medium.ttc', 16)
-chars = ''.join(chr(i) for i in range(32, 127)) + '首字耗时请求尝试次数秒已结束失败等待响应回答中转发连接断开账号最近完成'
+chars = ''.join(chr(i) for i in range(32, 127)) + '首字耗时请求尝试次数秒已结束失败等待响应回答中转发连接断开账号'
 pixels, glyphs = [], []
 for ch in sorted(set(chars)):
     x, y, right, bottom = font.getbbox(ch, anchor='ls')
